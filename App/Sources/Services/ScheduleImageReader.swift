@@ -167,8 +167,10 @@ struct PixelBuffer: @unchecked Sendable {
     private let data: [UInt8]
 
     init?(_ image: CGImage) {
-        width = image.width
-        height = image.height
+        let width = image.width
+        let height = image.height
+        self.width = width
+        self.height = height
         var bytes = [UInt8](repeating: 0, count: width * height * 4)
         let ok = bytes.withUnsafeMutableBytes { buffer -> Bool in
             guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
