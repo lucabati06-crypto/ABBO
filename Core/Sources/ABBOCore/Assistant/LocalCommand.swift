@@ -73,6 +73,7 @@ public enum RuleBasedParser {
         var timeAt: [Int] = []
         var explicitDates: [LocalDate] = []
         var weekdaySet: Set<Int> = []
+        var weekdayRange = false
         var index = 0
         while index < tokens.count {
             let word = tokens[index].folded
@@ -89,6 +90,19 @@ public enum RuleBasedParser {
                 dates.append(nextWeekday(weekday, from: now, calendar: calendar, forceNextWeek: forceNext, timeZone: timeZone))
                 weekdaySet.insert(weekday)
                 tokens[index].used = true
+                // "da lunedì a venerdì", "dal lunedì al venerdì", "Monday to Friday", "lun-ven".
+                var k = index + 1
+                if k < tokens.count, ["a", "al", "to", "through", "thru", "-", "hasta", "fino", "till", "until"].contains(tokens[k].folded) {
+                    k += 1
+                    if k < tokens.count, ["a", "al", "to"].contains(tokens[k].folded) { k += 1 }
+                    if k < tokens.count, let last = weekdays[tokens[k].folded] {
+                        var day = weekday
+                        while day != last { day = day % 7 + 1; weekdaySet.insert(day) }
+                        markUsed(&tokens, index...k)
+                        weekdayRange = true
+                        index = k
+                    }
+                }
                 if forceNext { if ["prossimo", "prossima", "next", "proximo", "proxima"].contains(prior) { tokens[index - 1].used = true } else { tokens[index + 1].used = true } }
                 if index > 0, ["il", "di", "on", "el", "this", "questo", "questa", "este", "lo"].contains(tokens[index - 1].folded) { tokens[index - 1].used = true }
             } else if let date = numericDate(word, today: today) {
@@ -101,7 +115,9 @@ public enum RuleBasedParser {
                 dates.append(date); explicitDates.append(date); markUsed(&tokens, index...(index + 1))
             } else if let day = number(word), day >= 1, day <= 31, ["di", "of", "de"].contains(next), index + 2 < tokens.count, let month = months[tokens[index + 2].folded] {
                 var date = LocalDate(year: today.year, month: month, day: day)
-                if date < today { date.year += 1 }
+                if index + 3 < tokens.count, let y = Int(tokens[index + 3].folded), y > 2000 {
+                    date.year = y; tokens[index + 3].used = true
+                } else if date < today { date.year += 1 }
                 dates.append(date); explicitDates.append(date); markUsed(&tokens, index...(index + 2))
             } else if let month = months[word], let day = number(next.replacingOccurrences(of: "th", with: "").replacingOccurrences(of: "st", with: "").replacingOccurrences(of: "nd", with: "").replacingOccurrences(of: "rd", with: "")), day >= 1, day <= 31 {
                 var date = LocalDate(year: today.year, month: month, day: day)
@@ -109,8 +125,9 @@ public enum RuleBasedParser {
                 dates.append(date); explicitDates.append(date); markUsed(&tokens, index...(index + 1))
             } else if let fixed = namedTimes[word] {
                 times.append((fixed, false)); timeAt.append(index); tokens[index].used = true
-            } else if timeMarkers.contains(word) || endMarkers.contains(word), let time = parseTime(next, following: index + 2 < tokens.count ? tokens[index + 2].folded : "") {
-                let isEnd = endMarkers.contains(word) && !times.isEmpty
+            } else if timeMarkers.contains(word) || endMarkers.contains(word), !looksLikeDate(tokens, at: index + 1),
+                      let time = parseTime(next, following: index + 2 < tokens.count ? tokens[index + 2].folded : "") {
+                let isEnd = endMarkers.contains(word) && times.last.map { !$0.isEnd } == true
                 times.append((time.0, isEnd)); timeAt.append(index)
                 markUsed(&tokens, index...(index + 1 + time.1))
             } else if let range = timeRange(word) {
@@ -153,6 +170,43 @@ public enum RuleBasedParser {
             }
         }
 
+        if times.isEmpty {
+            for i in tokens.indices where !tokens[i].used {
+                let word = tokens[i].folded
+                let previous = i > 0 ? tokens[i - 1].folded : ""
+                guard ["di", "la", "in", "this", "the", "de", "por"].contains(previous) || i == 0 else { continue }
+                if ["sera", "evening", "noche"].contains(word) { times.append((.init(hour: 20, minute: 0), false)); timeAt.append(i) }
+                else if ["mattina", "morning"].contains(word) { times.append((.init(hour: 9, minute: 0), false)); timeAt.append(i) }
+                else if ["pomeriggio", "afternoon", "tarde"].contains(word) { times.append((.init(hour: 15, minute: 0), false)); timeAt.append(i) }
+                else { continue }
+                tokens[i].used = true
+                if i > 0 { tokens[i - 1].used = true }
+                break
+            }
+        }
+
+        // Day sets: every day, weekdays, weekend.
+        var daySetCue = weekdayRange
+        let everyDayPhrases = [" ogni giorno ", " tutti i giorni ", " every day ", " everyday ", " daily ", " todos los dias ", " cada dia ",
+                               " ogni mattina ", " ogni sera ", " every morning ", " every evening ", " ogni pomeriggio "]
+        let workdayPhrases = [" feriali ", " giorni lavorativi ", " weekdays ", " every weekday ", " dias laborables ", " infrasettimanali "]
+        let weekendPhrases = [" weekend ", " fine settimana ", " fin de semana ", " weekends "]
+        if workdayPhrases.contains(where: { joined.contains($0) }) {
+            weekdaySet.formUnion([2, 3, 4, 5, 6]); daySetCue = true
+        } else if weekendPhrases.contains(where: { joined.contains($0) }) {
+            weekdaySet.formUnion([1, 7]); daySetCue = true
+        } else if weekdaySet.isEmpty, everyDayPhrases.contains(where: { joined.contains($0) }) {
+            weekdaySet = [1, 2, 3, 4, 5, 6, 7]; daySetCue = true
+        }
+        if daySetCue {
+            let setWords: Set<String> = ["ogni", "giorno", "giorni", "tutti", "every", "day", "everyday", "daily", "todos", "cada", "dia", "dias",
+                                         "feriali", "lavorativi", "weekdays", "weekday", "weekend", "weekends", "fine", "settimana", "infrasettimanali", "fin", "semana"]
+            for i in tokens.indices where setWords.contains(tokens[i].folded) { tokens[i].used = true }
+            for i in tokens.indices where ["mattina", "sera", "pomeriggio", "morning", "evening"].contains(tokens[i].folded) && i > 0 && tokens[i - 1].folded == "ogni" {
+                tokens[i].used = true
+            }
+        }
+
         // Time zone ("con il fuso di New Orleans", "New York time").
         if zoneCues.contains(where: { joined.contains(" \($0) ") }) {
             for (city, zone) in cityZones where joined.contains(" \(city) ") {
@@ -169,9 +223,10 @@ public enum RuleBasedParser {
         // Repetition: several weekdays, "ogni lunedì", or a date range.
         let everyCue = joined.contains(" ogni ") || joined.contains(" every ") || joined.contains(" each ") || joined.contains(" cada ") || joined.contains(" tutti i ") || joined.contains(" tutte le ")
         let sortedExplicit = explicitDates.sorted()
-        if !weekdaySet.isEmpty, everyCue || weekdaySet.count >= 2 || sortedExplicit.count >= 2 {
+        if !weekdaySet.isEmpty, everyCue || daySetCue || weekdaySet.count >= 2 || sortedExplicit.count >= 2 {
             command.weekdays = weekdaySet
             for i in tokens.indices where ["ogni", "every", "each", "cada"].contains(tokens[i].folded) { tokens[i].used = true }
+            for i in tokens.indices where ["settimana", "week", "weekly", "settimanale", "semana"].contains(tokens[i].folded) { tokens[i].used = true }
             if let first = sortedExplicit.first, sortedExplicit.count >= 2 {
                 command.repeatFrom = first
                 command.repeatUntil = sortedExplicit.last
@@ -181,7 +236,6 @@ public enum RuleBasedParser {
             dates = [command.repeatFrom ?? dates.first ?? today]
         }
         command.allDates = sortedExplicit
-        let firstWhen = tokens.firstIndex { $0.used }
 
         // Action.
         let verb = tokens.firstIndex { !$0.used && actionWords[$0.folded] != nil }
@@ -198,6 +252,10 @@ public enum RuleBasedParser {
             for i in tokens.indices where ["ho", "finito", "fatto", "fatta", "done"].contains(tokens[i].folded) { tokens[i].used = true }
         } else if !dates.isEmpty || !times.isEmpty || command.durationMinutes != nil {
             command.action = .create
+        }
+        if movePhrases.contains(where: { joined.contains($0) }) {
+            command.action = .move
+            for i in tokens.indices where ["deve", "andare", "va", "spostata", "spostato", "essere", "ovvero", "cioe", "invece"].contains(tokens[i].folded) { tokens[i].used = true }
         }
         if command.action == .delete, joined.contains(" annulla ") && tokens.filter({ !$0.used && !stopwords.contains($0.folded) }).isEmpty {
             command.action = .undo
@@ -242,7 +300,13 @@ public enum RuleBasedParser {
                 if left || right { tokens[i].used = true; changed = true }
             }
         }
-        let words = tokens.filter { !$0.used }.map(\.original)
+        // "Cena con Lollo stasera ricordamelo per tempo": the title ends before "ricordamelo".
+        var cutIndex = tokens.count
+        if let cut = tokens.firstIndex(where: { ["ricordamelo", "ricordatelo", "avvisami", "ricordarmelo"].contains($0.folded) }),
+           tokens[..<cut].contains(where: { !$0.used && !stopwords.contains($0.folded) }) {
+            cutIndex = cut
+        }
+        let words = tokens[..<cutIndex].filter { !$0.used }.map(\.original)
         let cleaned = trimStopwords(words)
         switch command.action {
         case .move, .delete, .complete:
@@ -252,7 +316,7 @@ public enum RuleBasedParser {
             if command.action == .move {
                 command.newTime = starts.last
                 if starts.count >= 2 { command.time = starts[0] }
-                command.endTime = times.first { $0.isEnd }?.0
+                command.endTime = times.last { $0.isEnd }?.0
                 if command.action == .move, command.newDate == nil, command.newTime == nil, let first = dates.first { command.newDate = first }
             } else {
                 command.date = command.date ?? command.newDate
@@ -262,26 +326,19 @@ public enum RuleBasedParser {
         default:
             var title = cleaned
             if title.first.map({ ["di", "to", "de", "che", "that"].contains(fold($0)) }) == true { title.removeFirst() }
-            command.title = capitalized(title.joined(separator: " "))
             command.date = dates.first
             command.time = times.first { !$0.isEnd }?.0
             command.endTime = times.first { $0.isEnd }?.0
             if command.action == .list, command.date == nil { command.date = today }
-            if title.count > 4, let firstWhen {
-                // Take the few words just before the first day or time: "avrò tennis dalle 6" -> "Tennis".
-                var picked: [String] = []
-                var i = firstWhen - 1
-                while i >= 0, picked.count < 3 {
-                    let token = tokens[i]
-                    if token.used { i -= 1; continue }
-                    if stopwords.contains(token.folded) || fillers.contains(token.folded) { break }
-                    picked.insert(token.original, at: 0)
-                    i -= 1
-                }
-                if !picked.isEmpty {
-                    title = picked
-                    command.title = capitalized(picked.joined(separator: " "))
-                }
+            // Drop leading chatter ("ho anche tennis" → "Tennis") and anything after "ricordamelo".
+            if let cut = title.firstIndex(where: { cutWords.contains(fold($0)) }) { title = Array(title[..<cut]) }
+            while let first = title.first, fillers.contains(fold(first)) || stopwords.contains(fold(first)) { title.removeFirst() }
+            title = trimStopwords(title)
+            command.title = capitalized(title.joined(separator: " "))
+            // "aggiungi di scrivere…", "ricordami di chiamare…": an action to do is a reminder when it has a time, else a task.
+            if command.kind == nil, let first = title.first.map(fold), command.language == "it",
+               first.count > 4, ["are", "ere", "ire"].contains(String(first.suffix(3))), command.weekdays.isEmpty {
+                command.kind = command.time != nil ? .reminder : .task
             }
             // Free mode only handles one short request. A long description is not turned into a junk item.
             if command.action == .create, title.count > 8 || dates.count > 1 && times.count > 2 {
@@ -314,9 +371,42 @@ public enum RuleBasedParser {
                 piece = tail
                 if piece.isEmpty { continue }
             }
-            result.append(Token(original: piece, folded: fold(piece)))
+            let dashParts = piece.split(separator: "-").map(String.init)
+            func fullDay(_ text: String) -> String? {
+                let f = fold(text)
+                return weekdays[f] != nil ? f : dayAbbreviations[f]
+            }
+            if dashParts.count == 2, let first = fullDay(dashParts[0]), let second = fullDay(dashParts[1]) {
+                result.append(Token(original: dashParts[0], folded: first))
+                result.append(Token(original: "-", folded: "-"))
+                result.append(Token(original: dashParts[1], folded: second))
+                continue
+            }
+            result.append(Token(original: piece, folded: corrected(fold(piece))))
         }
         return result
+    }
+
+    /// Fixes small typos in the words ABBO relies on ("domaniu" → "domani", "ricodami" → "ricordami").
+    static func corrected(_ word: String) -> String {
+        guard word.count >= 6, Int(word) == nil, !fuzzyVocabulary.contains(word) else { return word }
+        let limit = word.count >= 9 ? 2 : 1
+        let matches = fuzzyVocabulary.filter { abs($0.count - word.count) <= limit && ScheduleImport.editDistance($0, word) <= limit }
+        return matches.count == 1 ? matches.first! : word
+    }
+
+    static let fuzzyVocabulary: Set<String> = {
+        var words = Set(relativeDays.keys).union(weekdays.keys).union(actionWords.keys).union(kindWords.keys)
+        words.formUnion(months.keys.filter { $0.count >= 5 })
+        words.formUnion(["mattina", "pomeriggio", "settimana", "ricordamelo", "tomorrow", "morning", "evening"])
+        return words.filter { $0.count >= 5 }
+    }()
+
+    /// "8 maggio", "8 di maggio": a number followed by a month is a date, not a time.
+    static func looksLikeDate(_ tokens: [Token], at index: Int) -> Bool {
+        guard index + 1 < tokens.count, number(tokens[index].folded) != nil else { return false }
+        if months[tokens[index + 1].folded] != nil { return true }
+        return index + 2 < tokens.count && ["di", "of", "de"].contains(tokens[index + 1].folded) && months[tokens[index + 2].folded] != nil
     }
 
     static func markUsed(_ tokens: inout [Token], _ range: ClosedRange<Int>) {
@@ -359,7 +449,7 @@ public enum RuleBasedParser {
         let iso = word.split(separator: "-").compactMap { Int($0) }
         if iso.count == 3, iso[0] > 1900 { return valid(iso[0], iso[1], iso[2]) }
         let parts = word.split(whereSeparator: { $0 == "/" || $0 == "-" }).compactMap { Int($0) }
-        guard parts.count >= 2, parts.count <= 3, word.contains("/") || word.contains("-") else { return nil }
+        guard parts.count >= 2, parts.count <= 3, word.contains("/") || (word.contains("-") && parts.count == 3) else { return nil }
         var year = parts.count == 3 ? parts[2] : today.year
         if year < 100 { year += 2000 }
         guard var date = valid(year, parts[1], parts[0]) else { return nil }
@@ -441,8 +531,15 @@ public enum RuleBasedParser {
 
     // MARK: Vocabulary
 
+    static let dayAbbreviations: [String: String] = [
+        "lun": "lunedi", "mar": "martedi", "mer": "mercoledi", "gio": "giovedi", "ven": "venerdi", "sab": "sabato", "dom": "domenica",
+        "mon": "monday", "tue": "tuesday", "wed": "wednesday", "thu": "thursday", "fri": "friday", "sat": "saturday", "sun": "sunday",
+    ]
+    static let movePhrases = [" deve andare ", " deve essere spostat", " va spostat", " spostala ", " spostalo ", " spostali ", " spostale ",
+                              " anticipala ", " posticipala ", " rimandala ", " rimandalo ", " needs to move ", " should be at ", " move it "]
+    static let cutWords: Set<String> = ["ricordamelo", "ricordatelo", "remind", "avvisami", "please", "perfavore"]
     static let connectors: Set<String> = ["e", "and", "y", "dal", "dalla", "dalle", "al", "alla", "alle", "all'", "fino", "from", "to", "until",
-                                          "till", "desde", "hasta", "con", "with", "il", "la", "di", "del", "a", "on", "the", "el", "de", "da", "in", "nel"]
+                                          "till", "desde", "hasta", "con", "with", "dall'", "dagli", "dai", "fino", "il", "la", "di", "del", "a", "on", "the", "el", "de", "da", "in", "nel"]
     static let zoneCues: [String] = ["fuso", "fuso orario", "ora di", "orario di", "time", "timezone", "time zone", "hora de", "horario de", "zona"]
     static let cityZones: [(String, String)] = [
         ("new orleans", "America/Chicago"), ("chicago", "America/Chicago"), ("new york", "America/New_York"), ("nyc", "America/New_York"),
@@ -451,7 +548,7 @@ public enum RuleBasedParser {
         ("londra", "Europe/London"), ("london", "Europe/London"), ("madrid", "Europe/Madrid"), ("parigi", "Europe/Paris"), ("paris", "Europe/Paris"),
     ]
     static let fillers: Set<String> = ["avro", "avra", "ho", "ha", "faccio", "fare", "sempre", "anche", "inoltre", "poi", "altro", "tra", "pure",
-                                       "america", "will", "have", "also", "then", "tendre", "tengo", "c'e", "ci", "sara", "saro", "vado", "andro"]
+                                       "america", "will", "have", "anche_", "ancora", "allora", "quindi", "ok", "ciao", "pero", "comunque", "also", "then", "tendre", "tengo", "c'e", "ci", "sara", "saro", "vado", "andro"]
     static let relativeDays: [String: Int] = ["oggi": 0, "today": 0, "hoy": 0, "domani": 1, "tomorrow": 1, "manana": 1,
                                              "dopodomani": 2, "ieri": -1, "yesterday": -1, "ayer": -1]
     static let weekdays: [String: Int] = [
@@ -503,12 +600,12 @@ public enum RuleBasedParser {
                                             "si salva", "yes save", "si grazie", "procedi", "vai", "sure", "conferma"]
     static let negatives: Set<String> = ["no", "no grazie", "lascia stare", "never mind", "cancel that", "non salvare", "dont", "don't"]
     static let kindWords: [String: ActivityKind] = [
-        "ricordami": .reminder, "ricorda": .reminder, "promemoria": .reminder, "remind": .reminder, "reminder": .reminder, "recuerdame": .reminder,
+        "ricordami": .reminder, "ricorda": .reminder, "ricordamelo": .reminder, "ricordarmi": .reminder, "avvisami": .reminder, "promemoria": .reminder, "remind": .reminder, "reminder": .reminder, "recuerdame": .reminder,
         "sveglia": .alarm, "svegliami": .alarm, "alarm": .alarm, "wake": .alarm, "despiertame": .alarm, "alarma": .alarm,
         "scadenza": .deadline, "deadline": .deadline, "entro": .deadline, "due": .deadline,
         "task": .task, "todo": .task, "compito": .task, "devo": .task, "tarea": .task,
     ]
-    static let kindConsumed: Set<String> = ["ricordami", "ricorda", "promemoria", "remind", "reminder", "recuerdame", "svegliami", "wake",
+    static let kindConsumed: Set<String> = ["ricordamelo", "ricordarmi", "avvisami", "ricordami", "ricorda", "promemoria", "remind", "reminder", "recuerdame", "svegliami", "wake",
                                             "despiertame", "alarm", "sveglia", "alarma", "scadenza", "deadline", "task", "todo", "devo"]
     static let categoryKeywords: [String: String] = [
         "palestra": "Gym", "gym": "Gym", "gimnasio": "Gym", "pesi": "Gym",

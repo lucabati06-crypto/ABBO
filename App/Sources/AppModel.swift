@@ -260,6 +260,8 @@ final class AppModel {
         if isNew {
             perform("Saving") { [engine] allow in engine.create(activity, actor: .user, allowOverlaps: allow) }
         } else {
+            // Saving without changes doesn't create an empty history entry.
+            if let current = store.activity(id: activity.id), current == activity { return }
             perform("Saving") { [engine] allow in engine.update(activity.id, actor: .user, allowOverlaps: allow) { $0 = activity } }
         }
     }
@@ -469,8 +471,9 @@ final class AppModel {
             }
             for item in result.needsDays {
                 let time = item.time.map { String(format: "%02d:%02d", $0.hour, $0.minute) } ?? ""
-                let end = item.endTime.map { String(format: "–%02d:%02d", $0.hour, $0.minute) } ?? ""
-                text += "\n\nPer \"\(item.title)\" \(time)\(end): in quali giorni? Scrivimi per esempio \"\(item.title) lunedì e mercoledì dalle \(time) alle \(end.dropFirst())\"."
+                let endTime = item.endTime.map { String(format: "%02d:%02d", $0.hour, $0.minute) }
+                let range = endTime.map { "dalle \(time) alle \($0)" } ?? "alle \(time)"
+                text += "\n\nPer \"\(item.title)\" \(range): in quali giorni? Scrivimi per esempio \"\(item.title) da lunedì a venerdì \(range)\"."
             }
         } else {
             text = "I read \(count) classes from the picture. They repeat weekly from \(from)\(until.map { " to \($0)" } ?? "") in \(result.zoneID) time. Check the times in the preview and press Add: nothing is saved until you confirm."
@@ -522,7 +525,9 @@ final class AppModel {
         importProposal = nil
         perform("Import") { [engine] allow in ImportPlanner.commit(proposal, engine: engine, allowOverlaps: allow) }
         let count = proposal.candidates.filter(\.include).count
-        saveMessage(Message(role: .assistant, text: "Imported \(count) items. You can undo the whole import from History."))
+        saveMessage(Message(role: .assistant, text: preferences.interfaceLanguage == "it"
+            ? "Ho aggiunto \(count) elementi. Puoi annullare tutta l'importazione dalla Cronologia."
+            : "Imported \(count) items. You can undo the whole import from History."))
     }
 
     // MARK: - Notification centre

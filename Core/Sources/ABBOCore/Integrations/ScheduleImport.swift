@@ -78,6 +78,10 @@ public enum ScheduleImport {
         for clause in clauses {
             var command = RuleBasedParser.parse(clause, now: now, timeZone: zone, categories: categories)
             guard command.time != nil, !command.title.isEmpty, command.action == .create || command.action == .tooComplex else { continue }
+            // The sentence describing the timetable itself is not an extra item.
+            let titleWords = RuleBasedParser.fold(command.title)
+            if ["classi", "lezioni", "classes", "corsi", "orario", "schedule", "clases", "queste", "these"].contains(where: { titleWords.contains($0) }) { continue }
+            if command.title.split(separator: " ").count > 5 { continue }
             command.timeZoneID = command.timeZoneID ?? zone.identifier
             if command.weekdays.isEmpty {
                 needsDays.append(command)
