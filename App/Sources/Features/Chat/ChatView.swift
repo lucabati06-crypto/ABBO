@@ -76,17 +76,42 @@ struct ChatView: View {
 }
 
 private struct NotConfiguredNotice: View {
+    @Environment(AppModel.self) private var model
+    @State private var showingExamples = false
+
     var body: some View {
         HStack(alignment: .top, spacing: ABBOSpacing.s) {
-            Image(systemName: "info.circle")
-            Text("The AI assistant is not configured, so ABBO can't answer messages yet. To turn it on, add a Claude API key in Settings › Memory & AI. The calendar, tasks, alerts, search, statistics and file import from calendar files all work without it.")
+            Image(systemName: "sparkles")
+            Text(text)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            SettingsLink { Text("Settings") }
+            Button("Examples") { showingExamples.toggle() }
+                .buttonStyle(.borderless)
+                .popover(isPresented: $showingExamples) {
+                    Text(LocalAssistantExamples.text(language: model.preferences.interfaceLanguage))
+                        .padding(ABBOSpacing.m)
+                        .frame(width: 340)
+                }
         }
         .font(ABBOFont.callout)
         .foregroundStyle(ABBOColor.secondaryText)
         .padding(ABBOSpacing.m)
         .background(ABBOColor.secondaryBackground)
+    }
+
+    private var text: String {
+        if model.appleInterpreter.isAvailable {
+            return "Free mode: ABBO understands your messages with Apple Intelligence, on this Mac, at no cost. Write what to add, move, delete or mark done."
+        }
+        return "Free mode: ABBO understands simple sentences like \"Gym tomorrow at 6pm for an hour\". For better understanding, turn on Apple Intelligence in System Settings › Apple Intelligence & Siri."
+    }
+}
+
+enum LocalAssistantExamples {
+    static func text(language: String) -> String {
+        if language == "it" {
+            return "• Palestra domani alle 18 per un'ora\n• Ricordami di chiamare mamma venerdì alle 10\n• Consegna tesina entro il 20 gennaio\n• Lezione lunedì dalle 9 alle 11\n• Sposta la palestra alle 19\n• Cancella il dentista di giovedì\n• Ho finito la tesina\n• Cosa ho domani?\n• Annulla"
+        }
+        return "• Gym tomorrow at 6pm for an hour\n• Remind me to call mom Friday at 10\n• Essay deadline by January 20\n• Class Monday from 9 to 11\n• Move gym to 7pm\n• Delete dentist on Thursday\n• Done essay\n• What do I have tomorrow?\n• Undo"
     }
 }
 

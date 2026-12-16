@@ -35,6 +35,8 @@ final class AppModel {
     let notifications = NotificationScheduler()
     let speech = SpeechService()
     let canvas = CanvasService()
+    let appleInterpreter = AppleIntelligenceInterpreter()
+    let localAssistant: LocalAssistant
 
     private(set) var preferences: UserPreferences
     /// Bumped after every change so views re-read the store.
@@ -73,6 +75,7 @@ final class AppModel {
         store.seedIfNeeded()
         engine = CalendarEngine(store: store)
         executor = ToolExecutor(engine: engine)
+        localAssistant = LocalAssistant(engine: engine)
         let key = KeychainStore.read(.claudeAPIKey) ?? ""
         assistant = AssistantService(engine: engine, executor: executor, model: key.isEmpty ? nil : ClaudeClient(apiKey: key))
         preferences = store.preferences()
@@ -136,6 +139,14 @@ final class AppModel {
     var unreadNotificationCount: Int { inAppNotifications.filter { $0.readAt == nil }.count }
 
     var isAIConfigured: Bool { assistant.model != nil }
+
+    /// How the chat understands messages right now.
+    var chatModeDescription: String {
+        _ = revision
+        if isAIConfigured { return "Claude assistant (API key)" }
+        if appleInterpreter.isAvailable { return "Free: Apple Intelligence on this Mac" }
+        return "Free: simple commands (\(appleInterpreter.statusText.lowercased()))"
+    }
 
     var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
@@ -386,10 +397,24 @@ final class AppModel {
             saveMessage(Message(role: .assistant, text: warning, isError: true))
         }
 
+        let reply: AssistantReply
         isSending = true
-        let reply = await assistant.send(text.isEmpty ? "Please look at the attached file." : text,
+        if assistant.model == nil {
+            // Free mode: Apple Intelligence on this Mac, or simple rules. No paid AI.
+            if attachments.contains(where: { $0.icsEvents == nil }) {
+                saveMessage(Message(role: .assistant, text: "Reading PDFs, photos and documents needs the Claude assistant (Settings › Memory & AI). Calendar files (.ics) work without it."))
+            }
+            guard !text.isEmpty else { isSending = false; return }
+            let rules = RuleBasedParser.parse(text, now: Date(), timeZone: preferences.timeZone, categories: categories,
+                                              fallbackLanguage: preferences.interfaceLanguage)
+            let smart = await appleInterpreter.interpret(text, rules: rules, now: Date(), timeZone: preferences.timeZone,
+                                                         categories: categories.map(\.name))
+            reply = localAssistant.handle(smart ?? rules, messageID: userMessage.id)
+        } else {
+            reply = await assistant.send(text.isEmpty ? "Please look at the attached file." : text,
                                          documents: attachments.filter { $0.icsEvents == nil }.flatMap(\.blocks),
                                          messageID: userMessage.id, earlierMessages: earlier)
+        }
         isSending = false
         saveMessage(Message(role: .assistant, text: reply.text, batchIDs: reply.batchIDs, isError: reply.isError))
         if !reply.batchIDs.isEmpty { changed() } else { revision += 1 }

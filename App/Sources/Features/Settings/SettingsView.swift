@@ -196,7 +196,7 @@ private struct AISettings: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("Status", value: model.isAIConfigured ? "Configured" : "Not configured")
+                LabeledContent("Chat mode", value: model.chatModeDescription)
                 SecureField("Claude API key", text: $key, prompt: Text("sk-ant-…"))
                 HStack {
                     Button("Save key") { model.setAPIKey(key); key = "" }.disabled(key.isEmpty)
@@ -207,7 +207,7 @@ private struct AISettings: View {
             } header: {
                 Text("Assistant")
             } footer: {
-                Text("The key is stored only in your Mac's Keychain. Using the assistant is billed by Anthropic to your API account; ABBO stops when the monthly limit below is reached.")
+                Text("Optional. Without a key the chat is free and uses Apple Intelligence or simple commands; a key adds reading files and more complex requests. The key is stored only in your Mac's Keychain. Using the assistant is billed by Anthropic to your API account; ABBO stops when the monthly limit below is reached.")
             }
             Section("Models and spending") {
                 Picker("Everyday model", selection: preferenceBinding(model, \.assistantModel)) {
@@ -435,7 +435,7 @@ struct ProfileView: View {
                 }
                 Card {
                     Text("Status").font(ABBOFont.headline)
-                    statusRow("Assistant", model.isAIConfigured ? "Configured" : "Not configured (add an API key in Settings)")
+                    statusRow("Chat", model.chatModeDescription)
                     statusRow("Canvas", model.canvas.isConfigured ? "Connected" : "Not connected")
                     statusRow("Notifications", model.notifications.authorization == .authorized ? "Allowed" : "Not allowed yet")
                     statusRow("iCloud sync", "Not available without the paid Apple Developer Program")

@@ -163,11 +163,11 @@ struct OnboardingView: View {
             }
             Card {
                 HStack {
-                    Text("AI assistant").font(ABBOFont.headline)
+                    Text("Chat").font(ABBOFont.headline)
                     Spacer()
-                    Text("Not configured").foregroundStyle(ABBOColor.secondaryText)
+                    Text("Free").foregroundStyle(ABBOColor.secondaryText)
                 }
-                Text("Chat answers need a Claude API key (Settings › Memory & AI). Everything else works without it.")
+                Text("Write to ABBO to add, move or delete things. It uses Apple Intelligence on this Mac when it's on, at no cost. A Claude API key is optional.")
                     .font(ABBOFont.caption).foregroundStyle(ABBOColor.secondaryText)
             }
         }
