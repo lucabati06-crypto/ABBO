@@ -21,7 +21,7 @@ struct SettingsView: View {
 
 /// Binding to one preference field that saves through the engine.
 @MainActor
-func preference<T>(_ model: AppModel, _ keyPath: WritableKeyPath<UserPreferences, T>) -> Binding<T> {
+func preferenceBinding<T>(_ model: AppModel, _ keyPath: WritableKeyPath<UserPreferences, T>) -> Binding<T> {
     Binding(get: { model.preferences[keyPath: keyPath] },
             set: { value in model.updatePreferences { $0[keyPath: keyPath] = value } })
 }
@@ -34,37 +34,37 @@ private struct GeneralSettings: View {
     var body: some View {
         Form {
             Section("Profile") {
-                TextField("Name", text: preference(model, \.displayName))
-                Picker("Personality", selection: preference(model, \.personality)) {
+                TextField("Name", text: preferenceBinding(model, \.displayName))
+                Picker("Personality", selection: preferenceBinding(model, \.personality)) {
                     Text("Adapts to the moment").tag(PersonalityStyle.adaptive)
                     Text("Short and direct").tag(PersonalityStyle.concise)
                     Text("Warm and friendly").tag(PersonalityStyle.friendly)
                 }
             }
             Section("Language & Region") {
-                Picker("App language", selection: preference(model, \.interfaceLanguage)) {
+                Picker("App language", selection: preferenceBinding(model, \.interfaceLanguage)) {
                     ForEach(supportedLanguages, id: \.1) { Text($0.0).tag($0.1) }
                 }
-                Picker("Notification language", selection: preference(model, \.notificationLanguage)) {
+                Picker("Notification language", selection: preferenceBinding(model, \.notificationLanguage)) {
                     ForEach(supportedLanguages, id: \.1) { Text($0.0).tag($0.1) }
                 }
-                Toggle("Answer in the language I write in", isOn: preference(model, \.detectConversationLanguage))
-                Picker("Time zone", selection: preference(model, \.timeZoneID)) {
+                Toggle("Answer in the language I write in", isOn: preferenceBinding(model, \.detectConversationLanguage))
+                Picker("Time zone", selection: preferenceBinding(model, \.timeZoneID)) {
                     ForEach(TimeZone.knownTimeZoneIdentifiers, id: \.self) { Text($0).tag($0) }
                 }
-                Toggle("24-hour clock", isOn: preference(model, \.uses24HourClock))
-                Picker("Week starts on", selection: preference(model, \.firstWeekday)) {
+                Toggle("24-hour clock", isOn: preferenceBinding(model, \.uses24HourClock))
+                Picker("Week starts on", selection: preferenceBinding(model, \.firstWeekday)) {
                     Text("Monday").tag(2); Text("Sunday").tag(1); Text("Saturday").tag(7)
                 }
             }
             Section("Appearance") {
-                Picker("Theme", selection: preference(model, \.appearance)) {
+                Picker("Theme", selection: preferenceBinding(model, \.appearance)) {
                     Text("Automatic").tag(AppearanceMode.automatic)
                     Text("Light").tag(AppearanceMode.light)
                     Text("Dark").tag(AppearanceMode.dark)
                 }
                 .pickerStyle(.segmented)
-                Toggle("Reduce motion", isOn: preference(model, \.reduceMotion))
+                Toggle("Reduce motion", isOn: preferenceBinding(model, \.reduceMotion))
             }
         }
         .formStyle(.grouped)
@@ -78,11 +78,11 @@ private struct CalendarSettings: View {
     var body: some View {
         Form {
             Section("Calendar") {
-                Picker("Opens in", selection: preference(model, \.defaultCalendarView)) {
+                Picker("Opens in", selection: preferenceBinding(model, \.defaultCalendarView)) {
                     Text("Day").tag(CalendarViewMode.day); Text("Week").tag(CalendarViewMode.week)
                     Text("Month").tag(CalendarViewMode.month); Text("Year").tag(CalendarViewMode.year)
                 }
-                Toggle("Ask how long an event lasts when I don't say", isOn: preference(model, \.askForEventDuration))
+                Toggle("Ask how long an event lasts when I don't say", isOn: preferenceBinding(model, \.askForEventDuration))
             }
             Section("Categories") {
                 ForEach(model.categories, id: \.id) { category in
@@ -112,7 +112,7 @@ private struct NotificationSettings: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Notifications", isOn: preference(model, \.notificationsEnabled))
+                Toggle("Notifications", isOn: preferenceBinding(model, \.notificationsEnabled))
                 LabeledContent("macOS permission", value: permissionText)
                 if model.notifications.authorization != .authorized {
                     Button("Ask macOS for permission") {
@@ -124,11 +124,11 @@ private struct NotificationSettings: View {
                 }
             }
             Section("Default alerts (used when a category or item has none of its own)") {
-                AlertRulesEditor(rules: preference(model, \.defaultAlerts))
+                AlertRulesEditor(rules: preferenceBinding(model, \.defaultAlerts))
             }
             Section {
-                Toggle("Weekly summary notification", isOn: preference(model, \.weeklySummaryNotification))
-                Toggle("Show titles in notifications", isOn: preference(model, \.showSensitiveInNotifications))
+                Toggle("Weekly summary notification", isOn: preferenceBinding(model, \.weeklySummaryNotification))
+                Toggle("Show titles in notifications", isOn: preferenceBinding(model, \.showSensitiveInNotifications))
             } footer: {
                 Text("On the Mac, \"Alarm\" alerts play a sound like a notification. Alarms that ring through silent mode and Focus need the iPhone version.")
             }
@@ -152,14 +152,14 @@ private struct VoiceSettings: View {
     var body: some View {
         Form {
             Section("Spoken replies") {
-                Toggle("Read replies aloud", isOn: preference(model, \.speakReplies))
-                Picker("Voice", selection: preference(model, \.voiceIdentifier)) {
+                Toggle("Read replies aloud", isOn: preferenceBinding(model, \.speakReplies))
+                Picker("Voice", selection: preferenceBinding(model, \.voiceIdentifier)) {
                     Text("System default").tag(String?.none)
                     ForEach(voices, id: \.identifier) { voice in
                         Text("\(voice.name) (\(voice.language))").tag(Optional(voice.identifier))
                     }
                 }
-                Slider(value: preference(model, \.speechRate), in: 0.3...0.65) { Text("Speed") }
+                Slider(value: preferenceBinding(model, \.speechRate), in: 0.3...0.65) { Text("Speed") }
                 Button("Test voice") {
                     model.speech.speak(testPhrase, rate: model.preferences.speechRate, voiceIdentifier: model.preferences.voiceIdentifier)
                 }
@@ -210,22 +210,22 @@ private struct AISettings: View {
                 Text("The key is stored only in your Mac's Keychain. Using the assistant is billed by Anthropic to your API account; ABBO stops when the monthly limit below is reached.")
             }
             Section("Models and spending") {
-                Picker("Everyday model", selection: preference(model, \.assistantModel)) {
+                Picker("Everyday model", selection: preferenceBinding(model, \.assistantModel)) {
                     Text("Claude Haiku 5.5 (cheapest)").tag("claude-haiku-5-5")
                     Text("Claude Sonnet 5.5").tag("claude-sonnet-5-5")
                 }
-                Picker("For files and complex requests", selection: preference(model, \.complexAssistantModel)) {
+                Picker("For files and complex requests", selection: preferenceBinding(model, \.complexAssistantModel)) {
                     Text("Claude Sonnet 5.5").tag("claude-sonnet-5-5")
                     Text("Claude Haiku 5.5").tag("claude-haiku-5-5")
                 }
-                TextField("Monthly limit (USD)", value: preference(model, \.monthlySpendCapUSD), format: .number)
+                TextField("Monthly limit (USD)", value: preferenceBinding(model, \.monthlySpendCapUSD), format: .number)
                 let usage = model.assistant.monthUsage()
                 LabeledContent("Used this month", value: String(format: "$%.2f", usage.costUSD))
                 Stepper("Calendar days shared per message: \(model.preferences.assistantContextDays)",
-                        value: preference(model, \.assistantContextDays), in: 3...60)
+                        value: preferenceBinding(model, \.assistantContextDays), in: 3...60)
             }
             Section("Memory") {
-                Toggle("Learn my habits (always asks before saving)", isOn: preference(model, \.learnPreferences))
+                Toggle("Learn my habits (always asks before saving)", isOn: preferenceBinding(model, \.learnPreferences))
                 ForEach(memories) { entry in
                     HStack {
                         Text(entry.text)
@@ -345,10 +345,10 @@ private struct PrivacySettings: View {
     var body: some View {
         Form {
             Section("Security") {
-                Toggle("Require Touch ID or password to open ABBO", isOn: preference(model, \.requireUnlock))
+                Toggle("Require Touch ID or password to open ABBO", isOn: preferenceBinding(model, \.requireUnlock))
             }
             Section {
-                Toggle("Automatic daily backup", isOn: preference(model, \.automaticBackups))
+                Toggle("Automatic daily backup", isOn: preferenceBinding(model, \.automaticBackups))
                 if let last = BackupService.latestAutomaticBackup {
                     LabeledContent("Last automatic backup", value: "\(model.format.day(last, style: "d MMM")) \(model.format.time(last))")
                 }

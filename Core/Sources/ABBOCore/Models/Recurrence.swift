@@ -84,6 +84,14 @@ public struct Occurrence: Hashable, Sendable, Identifiable {
         return activity.id.uuidString
     }
 
+    public init(activity: Activity, originalStart: Date?, start: Date?, end: Date?, isRescheduledException: Bool) {
+        self.activity = activity
+        self.originalStart = originalStart
+        self.start = start
+        self.end = end
+        self.isRescheduledException = isRescheduledException
+    }
+
     /// The span used for overlap checks. An event with no end occupies only its start instant.
     public var busyInterval: DateInterval? {
         guard let start else { return nil }
