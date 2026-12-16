@@ -9,7 +9,7 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
-    MARKETING_VERSION: "0.1.0"
+    MARKETING_VERSION: "1.0.0"
     CURRENT_PROJECT_VERSION: "1"
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Automatic
@@ -31,12 +31,18 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: ABBO
+        CFBundleName: ABBO
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.productivity
+        NSMicrophoneUsageDescription: ABBO uses the microphone only while you dictate or talk to it.
+        NSSpeechRecognitionUsageDescription: ABBO turns what you say into text so you can talk to your calendar.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.lucabati.abbo
         ENABLE_PREVIEWS: YES
         GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 schemes:
   ABBO:
     build:

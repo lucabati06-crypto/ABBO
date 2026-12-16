@@ -1,0 +1,518 @@
+import SwiftUI
+import SwiftData
+import ABBOCore
+import LocalAuthentication
+
+enum SidebarItem: Hashable {
+    case chat, search, calendar, statistics, history, profile
+    case category(UUID)
+}
+
+/// A manual change that overlaps something, waiting for the user's choice (spec §32).
+struct ConflictPrompt: Identifiable {
+    let id = UUID()
+    let message: String
+    let retry: () -> Void
+}
+
+/// What the activity editor should open with.
+struct EditorRequest: Identifiable {
+    let id = UUID()
+    var activity: Activity
+    var isNew: Bool
+    /// When editing one occurrence of a series.
+    var occurrenceStart: Date?
+}
+
+/// App-wide state shared by every screen. All data changes go through `engine`.
+@MainActor
+@Observable
+final class AppModel {
+    let store: SwiftDataCalendarStore
+    let engine: CalendarEngine
+    let executor: ToolExecutor
+    let assistant: AssistantService
+    let notifications = NotificationScheduler()
+    let speech = SpeechService()
+    let canvas = CanvasService()
+
+    private(set) var preferences: UserPreferences
+    /// Bumped after every change so views re-read the store.
+    private(set) var revision = 0
+    var now = Date()
+
+    // Navigation
+    var selection: SidebarItem? = .chat
+    var calendarMode: CalendarViewMode = .day
+    var focusDate = Date()
+    var filter = CategoryFilter.all
+    var chatPanelOpen = false
+    var searchQuery = ""
+    var highlightedMessageID: UUID?
+
+    // Sheets and prompts
+    var editor: EditorRequest?
+    var conflictPrompt: ConflictPrompt?
+    var importProposal: ImportProposal?
+    var banner: String?
+    var showingNotifications = false
+    var isLocked = false
+
+    // Chat
+    private(set) var messages: [Message] = []
+    private(set) var isSending = false
+    var draft = ""
+    var pendingAttachments: [AttachmentService.Prepared] = []
+    var voiceConversation = false
+
+    private var timer: Timer?
+    private var canvasTimer: Timer?
+
+    init(context: ModelContext) {
+        store = SwiftDataCalendarStore(context: context)
+        store.seedIfNeeded()
+        engine = CalendarEngine(store: store)
+        executor = ToolExecutor(engine: engine)
+        let key = KeychainStore.read(.claudeAPIKey) ?? ""
+        assistant = AssistantService(engine: engine, executor: executor, model: key.isEmpty ? nil : ClaudeClient(apiKey: key))
+        preferences = store.preferences()
+        calendarMode = preferences.defaultCalendarView
+        isLocked = preferences.requireUnlock
+        messages = loadMessages()
+
+        executor.importProposal = { [weak self] proposal in self?.importProposal = proposal }
+        executor.canvasSync = { [weak self] in
+            guard let self else { return ["status": "failed"] }
+            let result = await self.canvas.sync(engine: self.engine)
+            self.changed()
+            return ["status": "ok", "summary": .string(result.summary)]
+        }
+        notifications.onOpenActivity = { [weak self] id in self?.reveal(activityID: id) }
+
+        timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.now = Date() }
+        }
+        canvasTimer = Timer.scheduledTimer(withTimeInterval: 30 * 60, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.syncCanvasQuietly() }
+        }
+        Task {
+            await notifications.refreshAuthorization()
+            await rescheduleNotifications()
+            archiveStatisticsIfNeeded()
+            if preferences.automaticBackups { BackupService.automaticBackup(store: store) }
+            await syncCanvasQuietly()
+        }
+    }
+
+    // MARK: - Derived data
+
+    var categories: [ActivityCategory] { _ = revision; return store.categories(includeDeleted: false) }
+
+    func category(_ id: UUID?) -> ActivityCategory? {
+        guard let id else { return nil }
+        return categories.first { $0.id == id }
+    }
+
+    func color(for activity: Activity) -> Color {
+        category(activity.categoryID).map { Color(hex: $0.colorHex) } ?? Color(hex: "#8E8E93")
+    }
+
+    /// Occurrences for a view, after applying the category filter (the engine itself never filters).
+    func occurrences(in window: DateInterval) -> [Occurrence] {
+        _ = revision
+        return engine.occurrences(in: window).filter { filter.allows($0.activity) }
+    }
+
+    var overdue: [OverdueTask] {
+        _ = revision; _ = now
+        return engine.overdueTasks().filter { filter.allows($0.activity) }
+    }
+
+    var inAppNotifications: [InAppNotification] {
+        _ = revision
+        return store.records(InAppNotification.self, kind: .notification).sorted { $0.createdAt > $1.createdAt }
+    }
+
+    var unreadNotificationCount: Int { inAppNotifications.filter { $0.readAt == nil }.count }
+
+    var isAIConfigured: Bool { assistant.model != nil }
+
+    var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = preferences.timeZone
+        calendar.firstWeekday = preferences.firstWeekday
+        calendar.locale = Locale(identifier: preferences.interfaceLanguage)
+        return calendar
+    }
+
+    // MARK: - Change handling
+
+    /// Call after any change: refreshes views, alerts and backups.
+    func changed() {
+        revision += 1
+        preferences = store.preferences()
+        Task { await rescheduleNotifications() }
+    }
+
+    /// After a restore or a full reset: re-read everything.
+    func reloadAll() {
+        store.seedIfNeeded()
+        messages = loadMessages()
+        filter = .all
+        changed()
+        isLocked = false
+    }
+
+    func rescheduleNotifications() async {
+        await notifications.reschedule(alerts: engine.plannedAlerts(), preferences: preferences)
+    }
+
+    /// Runs a manual operation. On overlap, asks before saving anyway; never moves other items.
+    @discardableResult
+    func perform(_ label: String, _ operation: @escaping (_ allowOverlaps: Bool) -> OperationOutcome) -> OperationOutcome {
+        let outcome = operation(false)
+        handle(outcome, label: label, retry: { [weak self] in
+            guard let self else { return }
+            self.handle(operation(true), label: label, retry: nil)
+        })
+        return outcome
+    }
+
+    private func handle(_ outcome: OperationOutcome, label: String, retry: (() -> Void)?) {
+        switch outcome {
+        case .completed:
+            changed()
+        case .conflicts(let list):
+            let names = Array(Set(list.map(\.existing.activity.title))).sorted().joined(separator: ", ")
+            if let retry {
+                conflictPrompt = ConflictPrompt(message: "This overlaps \(names). Nothing has been changed yet. Save anyway?", retry: retry)
+            }
+        case .alreadyApplied, .noChangeNeeded:
+            break
+        case .invalid(let issue):
+            banner = "\(label) not saved: \(Self.describe(issue))"
+        case .notFound:
+            banner = "\(label) not saved: the item no longer exists."
+        case .stale(let current):
+            banner = "Can't undo: \"\(current.title)\" was changed again afterwards. Nothing was changed."
+        case .failed(let message):
+            banner = "\(label) failed and nothing was saved. \(message)"
+        }
+    }
+
+    static func describe(_ issue: ValidationIssue) -> String {
+        switch issue {
+        case .emptyTitle: return "the title is empty."
+        case .missingStart: return "it needs a start time."
+        case .endBeforeStart: return "the end is before the start."
+        case .missingDay: return "it needs a date."
+        case .unknownCategory: return "the category no longer exists."
+        case .invalidRecurrence(let detail): return "the repetition is invalid (\(detail))."
+        case .notATask: return "only tasks and deadlines can be completed."
+        }
+    }
+
+    // MARK: - Activities
+
+    func newActivity(kind: ActivityKind = .event, start: Date? = nil, categoryID: UUID? = nil) {
+        let begin = start ?? calendar.date(bySettingHour: max(8, calendar.component(.hour, from: Date()) + 1), minute: 0, second: 0, of: focusDate) ?? Date()
+        var activity = Activity(title: "", kind: kind, timeZoneID: preferences.timeZoneID, categoryID: categoryID ?? filter.categoryIDs.first)
+        switch kind {
+        case .task, .deadline:
+            activity.day = LocalDate(focusDate, in: preferences.timeZone)
+        case .allDayEvent:
+            activity.day = LocalDate(begin, in: preferences.timeZone)
+        default:
+            activity.start = begin
+            activity.end = begin.addingTimeInterval(3600)
+        }
+        editor = EditorRequest(activity: activity, isNew: true)
+    }
+
+    func edit(_ occurrence: Occurrence) {
+        guard let current = store.activity(id: occurrence.activity.id) else { return }
+        editor = EditorRequest(activity: current, isNew: false, occurrenceStart: current.isRecurring ? occurrence.originalStart : nil)
+    }
+
+    func edit(activityID: UUID) {
+        guard let current = store.activity(id: activityID), !current.isDeleted else {
+            banner = "That item no longer exists."
+            return
+        }
+        editor = EditorRequest(activity: current, isNew: false)
+    }
+
+    func save(_ activity: Activity, isNew: Bool) {
+        if isNew {
+            perform("Saving") { [engine] allow in engine.create(activity, actor: .user, allowOverlaps: allow) }
+        } else {
+            perform("Saving") { [engine] allow in engine.update(activity.id, actor: .user, allowOverlaps: allow) { $0 = activity } }
+        }
+    }
+
+    func move(_ occurrence: Occurrence, to start: Date, end: Date?) {
+        let activity = occurrence.activity
+        if activity.isRecurring, let original = occurrence.originalStart {
+            perform("Moving") { [engine] allow in
+                engine.rescheduleOccurrence(seriesID: activity.id, originalStart: original, newStart: start, newEnd: end, actor: .user, allowOverlaps: allow)
+            }
+        } else {
+            perform("Moving") { [engine] allow in engine.move(activity.id, toStart: start, newEnd: .some(end), actor: .user, allowOverlaps: allow) }
+        }
+    }
+
+    func delete(_ occurrence: Occurrence, onlyThis: Bool) {
+        let activity = occurrence.activity
+        if onlyThis, activity.isRecurring, let original = occurrence.originalStart {
+            perform("Deleting") { [engine] _ in engine.cancelOccurrence(seriesID: activity.id, originalStart: original, actor: .user) }
+        } else {
+            perform("Deleting") { [engine] _ in engine.delete(activity.id, actor: .user) }
+        }
+    }
+
+    func duplicate(_ occurrence: Occurrence) {
+        let start = occurrence.start.map { $0.addingTimeInterval(86_400) }
+        perform("Duplicating") { [engine] allow in engine.duplicate(occurrence.activity.id, toStart: start, actor: .user, allowOverlaps: allow) }
+    }
+
+    func toggleCompleted(_ activity: Activity) {
+        perform("Updating") { [engine] _ in engine.setCompleted(activity.id, activity.status != .completed, actor: .user) }
+    }
+
+    /// Gives an untimed task a time slot without removing its due date (spec §36).
+    func schedule(_ activity: Activity, at start: Date, minutes: Int = 60) {
+        perform("Scheduling") { [engine] allow in
+            engine.update(activity.id, actor: .user, allowOverlaps: allow) {
+                $0.start = start
+                $0.end = start.addingTimeInterval(TimeInterval(minutes * 60))
+                $0.day = nil
+            }
+        }
+    }
+
+    func undo(batchID: UUID) {
+        perform("Undo") { [engine] allow in engine.undo(batchID: batchID, actor: .user, allowOverlaps: allow) }
+    }
+
+    func reveal(activityID: UUID) {
+        guard let activity = store.activity(id: activityID) else { return }
+        if let start = activity.start ?? activity.dueDate ?? activity.day?.startOfDay(in: preferences.timeZone) {
+            focusDate = start
+        }
+        calendarMode = .day
+        selection = .calendar
+    }
+
+    func goToToday() { focusDate = Date() }
+
+    func step(_ direction: Int) {
+        let component: Calendar.Component = switch calendarMode {
+        case .day: .day
+        case .week: .weekOfYear
+        case .month: .month
+        case .year: .year
+        }
+        focusDate = calendar.date(byAdding: component, value: direction, to: focusDate) ?? focusDate
+    }
+
+    // MARK: - Categories and preferences
+
+    func saveCategory(_ category: ActivityCategory) {
+        switch engine.saveCategory(category) {
+        case .success: changed()
+        case .failure(let error): banner = "Category not saved: \(error)"
+        }
+    }
+
+    func deleteCategory(_ id: UUID) {
+        perform("Deleting category") { [engine] _ in engine.deleteCategory(id, actor: .user) }
+        filter.categoryIDs.remove(id)
+    }
+
+    func updatePreferences(_ mutate: (inout UserPreferences) -> Void) {
+        switch engine.updatePreferences(actor: .user, mutate) {
+        case .success(let updated):
+            preferences = updated
+            changed()
+        case .failure(let error):
+            banner = "Settings not saved: \(error)"
+        }
+    }
+
+    func setAPIKey(_ key: String) {
+        KeychainStore.save(key.trimmingCharacters(in: .whitespacesAndNewlines), for: .claudeAPIKey)
+        let stored = KeychainStore.read(.claudeAPIKey) ?? ""
+        assistant.model = stored.isEmpty ? nil : ClaudeClient(apiKey: stored)
+        revision += 1
+    }
+
+    // MARK: - Chat
+
+    private func loadMessages() -> [Message] {
+        store.records(Message.self, kind: .message).filter { $0.deletedAt == nil }.sorted { $0.createdAt < $1.createdAt }
+    }
+
+    private func saveMessage(_ message: Message) {
+        do {
+            try store.saveRecords([message], kind: .message)
+        } catch {
+            banner = "The message couldn't be saved to history: \(error.localizedDescription)"
+        }
+        messages = loadMessages()
+    }
+
+    func send(inputMode: InputMode = .text) async {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let attachments = pendingAttachments
+        guard !text.isEmpty || !attachments.isEmpty, !isSending else { return }
+        draft = ""
+        pendingAttachments = []
+        for prepared in attachments { try? store.saveRecords([prepared.attachment], kind: .attachment) }
+
+        let userMessage = Message(role: .user, text: text.isEmpty ? "(attachment)" : text, inputMode: inputMode,
+                                  attachmentIDs: attachments.map(\.attachment.id))
+        let earlier = messages
+        saveMessage(userMessage)
+
+        // ICS files are read directly into an import preview, no AI needed.
+        let icsEvents = attachments.compactMap(\.icsEvents).flatMap { $0 }
+        if !icsEvents.isEmpty {
+            let candidates = icsEvents.map { ImportCandidate(activity: $0.toActivity(source: .fileImport)) }
+            importProposal = ImportProposal(candidates: ImportPlanner.annotate(candidates, engine: engine))
+            saveMessage(Message(role: .assistant, text: "I found \(icsEvents.count) items in the calendar file. Review them in the preview; nothing is added until you confirm."))
+            if attachments.allSatisfy({ $0.icsEvents != nil }) { return }
+        }
+        for warning in attachments.compactMap(\.warning) {
+            saveMessage(Message(role: .assistant, text: warning, isError: true))
+        }
+
+        isSending = true
+        let reply = await assistant.send(text.isEmpty ? "Please look at the attached file." : text,
+                                         documents: attachments.filter { $0.icsEvents == nil }.flatMap(\.blocks),
+                                         messageID: userMessage.id, earlierMessages: earlier)
+        isSending = false
+        saveMessage(Message(role: .assistant, text: reply.text, batchIDs: reply.batchIDs, isError: reply.isError))
+        if !reply.batchIDs.isEmpty { changed() } else { revision += 1 }
+        if voiceConversation || preferences.speakReplies {
+            speech.speak(reply.text, rate: preferences.speechRate, voiceIdentifier: preferences.voiceIdentifier)
+        }
+    }
+
+    /// Removes a message from the conversation. Never deletes the activities it created (spec §51).
+    func deleteMessage(_ message: Message) {
+        var removed = message
+        removed.deletedAt = Date()
+        saveMessage(removed)
+    }
+
+    /// Editing an already-processed message first undoes what it did, checking nothing changed since (spec §51).
+    func editAndResend(_ message: Message, newText: String) async {
+        if let index = messages.firstIndex(where: { $0.id == message.id }), index + 1 < messages.count {
+            let reply = messages[index + 1]
+            for batch in reply.batchIDs.reversed() {
+                let outcome = engine.undo(batchID: batch, actor: .user)
+                if case .stale(let current) = outcome {
+                    banner = "Not resent: \"\(current.title)\" was changed after that message. Undo or edit it by hand first."
+                    return
+                }
+            }
+            changed()
+        }
+        var edited = message
+        edited.deletedAt = Date()
+        saveMessage(edited)
+        draft = newText
+        await send()
+    }
+
+    func historyEntries(batch: UUID) -> [HistoryEntry] {
+        _ = revision
+        return store.history().filter { $0.batchID == batch }
+    }
+
+    func attachment(_ id: UUID) -> Attachment? {
+        store.records(Attachment.self, kind: .attachment).first { $0.id == id }
+    }
+
+    func commitImport(_ proposal: ImportProposal) {
+        importProposal = nil
+        perform("Import") { [engine] allow in ImportPlanner.commit(proposal, engine: engine, allowOverlaps: allow) }
+        let count = proposal.candidates.filter(\.include).count
+        saveMessage(Message(role: .assistant, text: "Imported \(count) items. You can undo the whole import from History."))
+    }
+
+    // MARK: - Notification centre
+
+    func markRead(_ notification: InAppNotification) {
+        var read = notification
+        read.readAt = read.readAt ?? Date()
+        try? store.saveRecords([read], kind: .notification)
+        revision += 1
+    }
+
+    /// Decision notices open the conversation about that item (spec §41).
+    func open(_ notification: InAppNotification) {
+        markRead(notification)
+        showingNotifications = false
+        if notification.kind == .actionRequired {
+            if !messages.contains(where: { $0.pendingDecisionID == notification.pendingDecisionID && notification.pendingDecisionID != nil }) {
+                saveMessage(Message(role: .assistant, text: notification.body, pendingDecisionID: notification.pendingDecisionID))
+            }
+            selection = .chat
+        } else if let id = notification.activityID {
+            reveal(activityID: id)
+        }
+    }
+
+    func resolveDecisionManually(_ decisionID: UUID, resolution: String) {
+        guard var decision = store.records(PendingDecision.self, kind: .pendingDecision).first(where: { $0.id == decisionID }) else { return }
+        decision.resolvedAt = Date()
+        decision.resolution = resolution
+        try? store.saveRecords([decision], kind: .pendingDecision)
+        revision += 1
+    }
+
+    // MARK: - Canvas, statistics, security
+
+    func syncCanvasQuietly() async {
+        guard canvas.isConfigured else { return }
+        let result = await canvas.sync(engine: engine)
+        if result.changed { changed() } else { revision += 1 }
+    }
+
+    /// Archives last week's, month's and year's summaries once (spec §56). No notification unless asked.
+    func archiveStatisticsIfNeeded() {
+        var snapshots = store.records(StatisticsSnapshot.self, kind: .statistics)
+        for period in GoalPeriod.allCases {
+            let current = StatisticsCalculator.period(period, containing: Date(), timeZone: preferences.timeZone, firstWeekday: preferences.firstWeekday)
+            let previous = StatisticsCalculator.period(period, containing: current.start.addingTimeInterval(-1), timeZone: preferences.timeZone, firstWeekday: preferences.firstWeekday)
+            guard !snapshots.contains(where: { $0.period == period && $0.periodStart == previous.start }) else { continue }
+            let report = StatisticsCalculator.report(activities: store.activities(includeDeleted: true), history: store.history(),
+                                                     period: previous, now: Date(), timeZone: preferences.timeZone)
+            let snapshot = StatisticsSnapshot(period: period, periodStart: previous.start, generatedAt: Date(), report: report)
+            snapshots.append(snapshot)
+            try? store.saveRecords([snapshot], kind: .statistics)
+        }
+    }
+
+    func unlock() {
+        let context = LAContext()
+        var error: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+            isLocked = false
+            return
+        }
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock ABBO") { success, _ in
+            Task { @MainActor in if success { self.isLocked = false } }
+        }
+    }
+
+    func completeOnboarding(_ prefs: UserPreferences, categories: [ActivityCategory], goals: [Goal]) {
+        for category in categories { _ = engine.saveCategory(category) }
+        try? store.saveRecords(goals, kind: .goal)
+        updatePreferences { current in
+            current = prefs
+            current.onboardingCompleted = true
+        }
+    }
+}

@@ -8,7 +8,7 @@ struct ABBOApp: App {
     @State private var model: AppModel
 
     init() {
-        // Local-only for now. CloudKit sync is switched on in version 0.8.
+        // Local only: iCloud sync needs the paid Apple Developer Program (see ROADMAP.md).
         let configuration = ModelConfiguration("ABBO", cloudKitDatabase: .none)
         do {
             container = try ModelContainer(for: StoredRecord.self, configurations: configuration)
@@ -19,29 +19,24 @@ struct ABBOApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
-            HomeView()
+        WindowGroup("ABBO", id: "main") {
+            RootView()
+                .environment(model)
+                .preferredColorScheme(model.colorScheme)
+                .frame(minWidth: 900, minHeight: 600)
+        }
+        .modelContainer(container)
+        .commands { ABBOCommands(model: model) }
+
+        Settings {
+            SettingsView()
                 .environment(model)
                 .preferredColorScheme(model.colorScheme)
         }
-        .modelContainer(container)
     }
 }
 
-/// App-wide state shared by every screen.
-@MainActor
-@Observable
-final class AppModel {
-    let engine: CalendarEngine
-    private(set) var preferences: UserPreferences
-
-    init(context: ModelContext) {
-        let store = SwiftDataCalendarStore(context: context)
-        store.seedIfNeeded()
-        engine = CalendarEngine(store: store)
-        preferences = store.preferences()
-    }
-
+extension AppModel {
     var colorScheme: ColorScheme? {
         switch preferences.appearance {
         case .light: return .light
@@ -49,14 +44,46 @@ final class AppModel {
         case .automatic: return nil
         }
     }
+}
 
-    var categories: [ActivityCategory] {
-        engine.store.categories(includeDeleted: false)
-    }
+/// Keyboard shortcuts (spec §11, Mac).
+struct ABBOCommands: Commands {
+    let model: AppModel
 
-    func setAppearance(_ mode: AppearanceMode) {
-        if case .success(let updated) = engine.updatePreferences(actor: .user, { $0.appearance = mode }) {
-            preferences = updated
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("New Event") { model.newActivity(kind: .event) }
+                .keyboardShortcut("n", modifiers: .command)
+            Button("New Task") { model.newActivity(kind: .task) }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+        }
+        CommandMenu("Calendar") {
+            Button("Today") { model.selection = .calendar; model.goToToday() }
+                .keyboardShortcut("t", modifiers: .command)
+            Button("Previous") { model.step(-1) }
+                .keyboardShortcut(.leftArrow, modifiers: .command)
+            Button("Next") { model.step(1) }
+                .keyboardShortcut(.rightArrow, modifiers: .command)
+            Divider()
+            Button("Day") { model.selection = .calendar; model.calendarMode = .day }
+                .keyboardShortcut("1", modifiers: .command)
+            Button("Week") { model.selection = .calendar; model.calendarMode = .week }
+                .keyboardShortcut("2", modifiers: .command)
+            Button("Month") { model.selection = .calendar; model.calendarMode = .month }
+                .keyboardShortcut("3", modifiers: .command)
+            Button("Year") { model.selection = .calendar; model.calendarMode = .year }
+                .keyboardShortcut("4", modifiers: .command)
+            Divider()
+            Button("Show Chat Panel") { model.chatPanelOpen.toggle() }
+                .keyboardShortcut("j", modifiers: .command)
+        }
+        CommandGroup(after: .sidebar) {
+            Button("Chat") { model.selection = .chat }
+                .keyboardShortcut("l", modifiers: .command)
+            Button("Search") { model.selection = .search }
+                .keyboardShortcut("f", modifiers: .command)
+            Button("History") { model.selection = .history }
+                .keyboardShortcut("y", modifiers: .command)
         }
     }
 }
