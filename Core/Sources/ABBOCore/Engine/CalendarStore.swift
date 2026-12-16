@@ -15,9 +15,9 @@ public protocol CalendarStore: AnyObject {
     /// Saves every activity, or none of them.
     func save(_ activities: [Activity]) throws
 
-    func category(id: UUID) -> Category?
-    func categories(includeDeleted: Bool) -> [Category]
-    func save(_ category: Category) throws
+    func category(id: UUID) -> ActivityCategory?
+    func categories(includeDeleted: Bool) -> [ActivityCategory]
+    func save(_ category: ActivityCategory) throws
 
     func historyEntry(id: UUID) -> HistoryEntry?
     func history() -> [HistoryEntry]
@@ -34,7 +34,7 @@ public protocol CalendarStore: AnyObject {
 @MainActor
 public final class InMemoryCalendarStore: CalendarStore {
     private var activityTable: [UUID: Activity] = [:]
-    private var categoryTable: [UUID: Category] = [:]
+    private var categoryTable: [UUID: ActivityCategory] = [:]
     private var historyRows: [HistoryEntry] = []
     private var receipts: [UUID: OperationReceipt] = [:]
     private var prefs: UserPreferences
@@ -66,15 +66,15 @@ public final class InMemoryCalendarStore: CalendarStore {
         for activity in activities { activityTable[activity.id] = activity }
     }
 
-    public func category(id: UUID) -> Category? { categoryTable[id] }
+    public func category(id: UUID) -> ActivityCategory? { categoryTable[id] }
 
-    public func categories(includeDeleted: Bool) -> [Category] {
+    public func categories(includeDeleted: Bool) -> [ActivityCategory] {
         categoryTable.values
             .filter { includeDeleted || $0.deletedAt == nil }
             .sorted { $0.sortOrder < $1.sortOrder }
     }
 
-    public func save(_ category: Category) throws {
+    public func save(_ category: ActivityCategory) throws {
         try checkFailure()
         categoryTable[category.id] = category
     }

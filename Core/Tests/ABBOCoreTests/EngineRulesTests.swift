@@ -200,7 +200,7 @@ struct EngineRulesTests {
     @Test("Alert hierarchy: activity over category over general")
     func alertHierarchy() {
         let prefs = UserPreferences()
-        var category = Category(name: "Training", colorHex: "#FF3B30")
+        var category = ActivityCategory(name: "Training", colorHex: "#FF3B30")
         category.alerts = AlertOverride(rules: [AlertRule(trigger: .minutesBefore(15), mode: .sound)])
         var activity = Activity(title: "Tennis", kind: .event, start: Date())
         #expect(NotificationPlanner.rules(for: activity, category: nil, preferences: prefs) == [.standard])

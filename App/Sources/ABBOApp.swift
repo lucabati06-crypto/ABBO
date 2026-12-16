@@ -50,7 +50,7 @@ final class AppModel {
         }
     }
 
-    var categories: [ABBOCore.Category] {
+    var categories: [ActivityCategory] {
         engine.store.categories(includeDeleted: false)
     }
 

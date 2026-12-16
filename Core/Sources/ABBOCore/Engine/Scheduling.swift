@@ -5,7 +5,7 @@ public struct Conflict: Hashable, Sendable {
     /// The item being created or changed.
     public var subjectID: UUID
     public var subjectInterval: DateInterval
-    /// The existing occurrence it overlaps. Category filters never hide it (spec §22).
+    /// The existing occurrence it overlaps. ActivityCategory filters never hide it (spec §22).
     public var existing: Occurrence
 }
 
@@ -134,7 +134,7 @@ public struct PlannedAlert: Hashable, Sendable {
 
 public enum NotificationPlanner {
     /// Resolves alert rules with the priority activity > category > general (spec §39).
-    public static func rules(for activity: Activity, category: Category?, preferences: UserPreferences) -> [AlertRule] {
+    public static func rules(for activity: Activity, category: ActivityCategory?, preferences: UserPreferences) -> [AlertRule] {
         if let own = activity.alerts { return own.rules }
         if let categoryRules = category?.alerts { return categoryRules.rules }
         return preferences.defaultAlerts
@@ -144,7 +144,7 @@ public enum NotificationPlanner {
     /// at most 64 pending local notifications per app. The app refills this window regularly.
     public static func plan(
         activities: [Activity],
-        categories: [UUID: Category],
+        categories: [UUID: ActivityCategory],
         preferences: UserPreferences,
         now: Date,
         horizon: TimeInterval = 14 * 86_400,

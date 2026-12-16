@@ -94,16 +94,16 @@ final class SwiftDataCalendarStore: CalendarStore {
         }
     }
 
-    func category(id: UUID) -> ABBOCore.Category? { decode(ABBOCore.Category.self, row(.category, id: id)) }
+    func category(id: UUID) -> ActivityCategory? { decode(ActivityCategory.self, row(.category, id: id)) }
 
-    func categories(includeDeleted: Bool) -> [ABBOCore.Category] {
+    func categories(includeDeleted: Bool) -> [ActivityCategory] {
         rows(.category)
-            .compactMap { decode(ABBOCore.Category.self, $0) }
+            .compactMap { decode(ActivityCategory.self, $0) }
             .filter { includeDeleted || $0.deletedAt == nil }
             .sorted { $0.sortOrder < $1.sortOrder }
     }
 
-    func save(_ category: ABBOCore.Category) throws {
+    func save(_ category: ActivityCategory) throws {
         try transaction { try upsert(category, kind: .category, id: category.id) }
     }
 
@@ -138,6 +138,6 @@ final class SwiftDataCalendarStore: CalendarStore {
     /// Seeds the default categories on first launch only.
     func seedIfNeeded() {
         guard rows(.category).isEmpty else { return }
-        for category in ABBOCore.Category.defaults() { try? save(category) }
+        for category in ActivityCategory.defaults() { try? save(category) }
     }
 }

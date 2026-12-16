@@ -1,12 +1,12 @@
 import Foundation
 
 /// A user-defined grouping with a colour (spec §21). Filters show categories; they never copy activities.
-public struct Category: Codable, Hashable, Sendable, Identifiable {
+public struct ActivityCategory: Codable, Hashable, Sendable, Identifiable {
     public var id: UUID
     public var name: String
     /// Hex colour, such as "#FF3B30".
     public var colorHex: String
-    /// Category-level alert settings. `nil` inherits the general preference.
+    /// ActivityCategory-level alert settings. `nil` inherits the general preference.
     public var alerts: AlertOverride?
     public var sortOrder: Int
     public var createdAt: Date
@@ -34,7 +34,7 @@ public struct Category: Codable, Hashable, Sendable, Identifiable {
     }
 
     /// The starting set from spec §21, all editable.
-    public static func defaults(now: Date = Date()) -> [Category] {
+    public static func defaults(now: Date = Date()) -> [ActivityCategory] {
         let seed: [(String, String)] = [
             ("Training", "#FF3B30"),
             ("Gym", "#FF9500"),
@@ -46,7 +46,7 @@ public struct Category: Codable, Hashable, Sendable, Identifiable {
             ("Personal", "#8E8E93")
         ]
         return seed.enumerated().map { index, item in
-            Category(name: item.0, colorHex: item.1, sortOrder: index, createdAt: now, updatedAt: now)
+            ActivityCategory(name: item.0, colorHex: item.1, sortOrder: index, createdAt: now, updatedAt: now)
         }
     }
 }

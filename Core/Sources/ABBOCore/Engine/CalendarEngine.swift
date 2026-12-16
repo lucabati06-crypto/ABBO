@@ -324,7 +324,7 @@ public final class CalendarEngine {
 
     // MARK: - Categories and preferences
 
-    public func saveCategory(_ category: Category) -> Result<Category, StoreError> {
+    public func saveCategory(_ category: ActivityCategory) -> Result<ActivityCategory, StoreError> {
         var updated = category
         updated.updatedAt = now()
         do {

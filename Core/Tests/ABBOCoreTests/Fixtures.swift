@@ -22,7 +22,7 @@ func date(_ y: Int, _ m: Int, _ d: Int, _ h: Int = 0, _ min: Int = 0, in zone: T
 func makeEngine(now: Date = date(2027, 1, 11, 8)) -> (CalendarEngine, InMemoryCalendarStore, TestClock) {
     let clock = TestClock(now)
     let store = InMemoryCalendarStore(preferences: UserPreferences(displayName: "Luca", timeZoneID: newOrleans.identifier))
-    for category in Category.defaults(now: now) { try! store.save(category) }
+    for category in ActivityCategory.defaults(now: now) { try! store.save(category) }
     let engine = CalendarEngine(store: store, now: { clock.current })
     return (engine, store, clock)
 }
@@ -40,7 +40,7 @@ extension OperationOutcome {
 }
 
 extension InMemoryCalendarStore {
-    func categoryNamed(_ name: String) -> Category {
+    func categoryNamed(_ name: String) -> ActivityCategory {
         categories(includeDeleted: false).first { $0.name == name }!
     }
 }
