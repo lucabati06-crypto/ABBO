@@ -29,6 +29,37 @@ public protocol CalendarStore: AnyObject {
 
     func preferences() -> UserPreferences
     func save(_ preferences: UserPreferences) throws
+
+    /// Generic storage for the other entities (messages, memory, goals, notifications…), keyed by kind.
+    func recordData(kind: String) -> [UUID: Data]
+    func saveRecordData(_ items: [UUID: Data], kind: String) throws
+    func deleteRecord(id: UUID, kind: String) throws
+}
+
+/// Typed access on top of the generic record storage.
+@MainActor
+public extension CalendarStore {
+    func records<T: Decodable>(_ type: T.Type, kind: RecordKind) -> [T] {
+        let decoder = JSONDecoder()
+        return recordData(kind: kind.rawValue).values.compactMap { try? decoder.decode(T.self, from: $0) }
+    }
+
+    func saveRecords<T: Encodable & Identifiable>(_ items: [T], kind: RecordKind) throws where T.ID == UUID {
+        let encoder = JSONEncoder()
+        var data: [UUID: Data] = [:]
+        for item in items { data[item.id] = try encoder.encode(item) }
+        try saveRecordData(data, kind: kind.rawValue)
+    }
+
+    func deleteRecord(id: UUID, kind: RecordKind) throws {
+        try deleteRecord(id: id, kind: kind.rawValue)
+    }
+}
+
+/// Kinds of generic records.
+public enum RecordKind: String, Sendable, CaseIterable {
+    case message, memory, goal, statistics, notification, pendingDecision
+    case externalAccount, externalItem, attachment, usage
 }
 
 @MainActor
@@ -38,6 +69,7 @@ public final class InMemoryCalendarStore: CalendarStore {
     private var historyRows: [HistoryEntry] = []
     private var receipts: [UUID: OperationReceipt] = [:]
     private var prefs: UserPreferences
+    private var generic: [String: [UUID: Data]] = [:]
 
     /// Set to make the next write fail, to test transparent error reporting (spec §67).
     public var failNextWrite = false
@@ -105,5 +137,17 @@ public final class InMemoryCalendarStore: CalendarStore {
     public func save(_ preferences: UserPreferences) throws {
         try checkFailure()
         prefs = preferences
+    }
+
+    public func recordData(kind: String) -> [UUID: Data] { generic[kind] ?? [:] }
+
+    public func saveRecordData(_ items: [UUID: Data], kind: String) throws {
+        try checkFailure()
+        generic[kind, default: [:]].merge(items) { _, new in new }
+    }
+
+    public func deleteRecord(id: UUID, kind: String) throws {
+        try checkFailure()
+        generic[kind]?[id] = nil
     }
 }
