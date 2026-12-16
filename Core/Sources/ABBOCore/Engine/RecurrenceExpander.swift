@@ -137,7 +137,11 @@ public enum RecurrenceExpander {
             let weeks = (calendar.dateComponents([.day], from: firstWeek, to: week).day ?? 0) / 7
             return weeks % rule.interval == 0
         case .monthly:
-            guard parts.day == startParts.day else { return false }
+            if let ordinal = rule.weekdayOrdinal {
+                guard weekdays.contains(parts.weekday!), RecurrenceRule.isOrdinal(ordinal, day, calendar: calendar) else { return false }
+            } else {
+                guard parts.day == startParts.day else { return false }
+            }
             let months = (parts.year! - startParts.year!) * 12 + (parts.month! - startParts.month!)
             return months % rule.interval == 0
         case .yearly:

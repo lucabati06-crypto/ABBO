@@ -13,6 +13,9 @@ public struct RecurrenceRule: Codable, Hashable, Sendable {
     public var weekdays: Set<Int>
     /// Last moment an occurrence may start. Inclusive.
     public var until: Date?
+    /// Monthly rules only: which week of the month the weekday falls in, 1…4, or -1 for the last ("il primo giovedì del mese").
+    /// Nil means the same day number every month.
+    public var weekdayOrdinal: Int?
     /// Maximum number of occurrences, counted from the first.
     public var count: Int?
     /// Suspension periods, such as Spring Break. Occurrences starting inside are skipped.
@@ -34,7 +37,8 @@ public struct RecurrenceRule: Codable, Hashable, Sendable {
         weekdays: Set<Int> = [],
         until: Date? = nil,
         count: Int? = nil,
-        pauses: [Pause] = []
+        pauses: [Pause] = [],
+        weekdayOrdinal: Int? = nil
     ) {
         self.frequency = frequency
         self.interval = max(1, interval)
@@ -42,6 +46,17 @@ public struct RecurrenceRule: Codable, Hashable, Sendable {
         self.until = until
         self.count = count
         self.pauses = pauses
+        self.weekdayOrdinal = weekdayOrdinal
+    }
+
+    /// True when `day` is the `ordinal`-th such weekday of its month (-1: the last one).
+    public static func isOrdinal(_ ordinal: Int, _ day: Date, calendar: Calendar) -> Bool {
+        let n = calendar.component(.day, from: day)
+        if ordinal < 0 {
+            let days = calendar.range(of: .day, in: .month, for: day)?.count ?? 31
+            return n + 7 > days
+        }
+        return (n - 1) / 7 + 1 == ordinal
     }
 }
 

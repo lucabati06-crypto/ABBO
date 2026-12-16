@@ -186,12 +186,15 @@ public enum ICSParser {
         }
         let map = ["SU": 1, "MO": 2, "TU": 3, "WE": 4, "TH": 5, "FR": 6, "SA": 7]
         let weekdays = Set((fields["BYDAY"] ?? "").split(separator: ",").compactMap { map[String($0.suffix(2))] })
+        // "BYDAY=1TH" (first Thursday) or "-1FR" (last Friday) in a monthly rule.
+        let ordinal = frequency == .monthly ? (fields["BYDAY"] ?? "").split(separator: ",").first.flatMap { Int($0.dropLast(2)) } : nil
         return RecurrenceRule(
             frequency: frequency,
             interval: Int(fields["INTERVAL"] ?? "1") ?? 1,
             weekdays: weekdays,
             until: fields["UNTIL"].flatMap { parseDateTime($0, zone: zone) },
-            count: fields["COUNT"].flatMap(Int.init)
+            count: fields["COUNT"].flatMap(Int.init),
+            weekdayOrdinal: ordinal
         )
     }
 }

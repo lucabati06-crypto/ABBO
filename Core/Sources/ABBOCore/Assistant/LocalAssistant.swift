@@ -131,11 +131,11 @@ public final class LocalAssistant {
             }
             if kind != .event { pending = command; return reply(t.askTime(title)) }
         }
-        if kind == .task, command.time != nil, command.date == nil, command.durationMinutes == nil, command.weekdays.isEmpty { kind = .reminder }
+        if kind == .task, command.time != nil, command.date == nil, command.durationMinutes == nil, !command.repeats { kind = .reminder }
         var note = ""
 
         var activity = Activity(title: title, kind: kind, timeZoneID: zone.identifier, categoryID: category?.id, source: .assistant)
-        if !command.weekdays.isEmpty, let time = command.time, kind != .allDayEvent, kind != .deadline {
+        if command.repeats, let time = command.time, kind != .allDayEvent, kind != .deadline {
             var end = command.endTime
             if end == nil, kind == .event || kind == .task {
                 let total = time.hour * 60 + time.minute + (command.durationMinutes ?? 60)
@@ -144,10 +144,33 @@ public final class LocalAssistant {
             }
             var from = command.repeatFrom ?? command.date ?? today
             if command.repeatFrom == nil, from == today, instant(today, time) <= now() { from = today.adding(days: 1) }
+            let frequency: RecurrenceRule.Frequency = command.rhythm == .monthly ? .monthly : command.rhythm == .daily ? .daily : .weekly
             let series = ScheduleImport.recurring(title: title, kind: kind == .task ? .event : kind, weekdays: command.weekdays, start: time, end: end,
                                                   from: from, until: command.repeatUntil, zone: zone,
-                                                  categoryID: category?.id, source: .assistant)
+                                                  categoryID: category?.id, source: .assistant,
+                                                  frequency: frequency, interval: command.repeatInterval, weekdayOrdinal: command.monthOrdinal)
             activity = series
+            // "Tennis da lunedì a venerdì …" when a Tennis series already exists: change that series instead of adding a second one.
+            if let existing = engine.store.activities(includeDeleted: false).first(where: {
+                $0.isRecurring && RuleBasedParser.fold($0.title) == RuleBasedParser.fold(title) && $0.kind == series.kind
+            }) {
+                let outcome = engine.update(existing.id, actor: .assistant, requestID: requestID, allowOverlaps: allowOverlaps) { item in
+                    item.recurrence = series.recurrence
+                    item.start = series.start
+                    item.end = series.end
+                    item.timeZoneID = series.timeZoneID
+                    item.anchor = series.anchor
+                    if let id = category?.id { item.categoryID = id }
+                }
+                if case .conflicts(let list) = outcome {
+                    pending = command
+                    pendingNeedsConfirmation = true
+                    return reply(t.overlap(names(list)))
+                }
+                var text = t.seriesUpdated(describe(series, t: t)) + t.repeats(series.recurrence!, until: command.repeatUntil.map { describeDay($0, time: nil, t: t) })
+                if series.timeZoneID != prefs.timeZoneID { text += t.zoneNote(series.timeZoneID) }
+                return report(outcome, t: t, success: text)
+            }
         }
         let day = command.date ?? today
         if !activity.isRecurring {
@@ -197,7 +220,7 @@ public final class LocalAssistant {
             return reply(t.overlap(names(list)))
         }
         var extra = note
-        if activity.isRecurring { extra = t.weekly(command.repeatUntil.map { describeDay($0, time: nil, t: t) }) + extra }
+        if let rule = activity.recurrence { extra = t.repeats(rule, until: command.repeatUntil.map { describeDay($0, time: nil, t: t) }) + extra }
         if activity.timeZoneID != prefs.timeZoneID { extra += t.zoneNote(activity.timeZoneID) }
         return report(outcome, t: t, success: t.created(describe(activity, t: t)) + extra)
     }
@@ -413,6 +436,42 @@ struct Phrases {
     func weekly(_ until: String?) -> String {
         let end = until.map { pick(" fino a \($0)", " until \($0)", " hasta \($0)") } ?? ""
         return pick(" Si ripete ogni settimana\(end).", " It repeats every week\(end).", " Se repite cada semana\(end).")
+    }
+
+    func seriesUpdated(_ what: String) -> String {
+        pick("Fatto: ho aggiornato la serie che c'era già, invece di crearne un'altra: \(what).",
+             "Done: I updated the existing series instead of adding a second one: \(what).",
+             "Hecho: actualicé la serie que ya existía en vez de crear otra: \(what).")
+    }
+
+    /// "Si ripete ogni settimana il lunedì, martedì…", "ogni 2 settimane", "il primo giovedì di ogni mese".
+    func repeats(_ rule: RecurrenceRule, until: String?) -> String {
+        let end = until.map { pick(" fino a \($0)", " until \($0)", " hasta \($0)") } ?? ""
+        let names: [Int: (String, String, String)] = [2: ("lunedì", "Monday", "lunes"), 3: ("martedì", "Tuesday", "martes"), 4: ("mercoledì", "Wednesday", "miércoles"),
+                                                      5: ("giovedì", "Thursday", "jueves"), 6: ("venerdì", "Friday", "viernes"), 7: ("sabato", "Saturday", "sábado"), 1: ("domenica", "Sunday", "domingo")]
+        let order = [2, 3, 4, 5, 6, 7, 1].filter { rule.weekdays.contains($0) }
+        let days = order.map { n in pick(names[n]!.0, names[n]!.1, names[n]!.2) }.joined(separator: ", ")
+        let n = rule.interval
+        switch rule.frequency {
+        case .daily:
+            return n == 1 ? pick(" Si ripete ogni giorno\(end).", " It repeats every day\(end).", " Se repite cada día\(end).")
+                : pick(" Si ripete ogni \(n) giorni\(end).", " It repeats every \(n) days\(end).", " Se repite cada \(n) días\(end).")
+        case .weekly:
+            if rule.weekdays.count == 7, n == 1 { return pick(" Si ripete ogni giorno\(end).", " It repeats every day\(end).", " Se repite cada día\(end).") }
+            let on = days.isEmpty ? "" : pick(" (\(days))", " (\(days))", " (\(days))")
+            return n == 1 ? pick(" Si ripete ogni settimana\(on)\(end).", " It repeats every week\(on)\(end).", " Se repite cada semana\(on)\(end).")
+                : pick(" Si ripete ogni \(n) settimane\(on)\(end).", " It repeats every \(n) weeks\(on)\(end).", " Se repite cada \(n) semanas\(on)\(end).")
+        case .monthly:
+            let every = n == 1 ? pick("ogni mese", "every month", "cada mes") : pick("ogni \(n) mesi", "every \(n) months", "cada \(n) meses")
+            if let o = rule.weekdayOrdinal {
+                let ordinal = o < 0 ? pick("l'ultimo", "the last", "el último") : [1: pick("il primo", "the first", "el primer"), 2: pick("il secondo", "the second", "el segundo"),
+                                                                                   3: pick("il terzo", "the third", "el tercer"), 4: pick("il quarto", "the fourth", "el cuarto")][o] ?? ""
+                return pick(" Si ripete \(ordinal) \(days) di \(every)\(end).", " It repeats on \(ordinal) \(days) of \(every)\(end).", " Se repite \(ordinal) \(days) de \(every)\(end).")
+            }
+            return pick(" Si ripete \(every), lo stesso giorno\(end).", " It repeats \(every) on the same day\(end).", " Se repite \(every), el mismo día\(end).")
+        case .yearly:
+            return pick(" Si ripete ogni anno\(end).", " It repeats every year\(end).", " Se repite cada año\(end).")
+        }
     }
 
     func zoneNote(_ zone: String) -> String {

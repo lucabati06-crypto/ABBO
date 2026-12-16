@@ -153,23 +153,34 @@ public enum ScheduleImport {
     /// A weekly series starting on the first matching weekday on or after `from`, in `zone`.
     public static func recurring(title: String, kind: ActivityKind, weekdays: Set<Int>, start: LocalCommand.TimeOfDay,
                                  end: LocalCommand.TimeOfDay?, from: LocalDate, until: LocalDate?, zone: TimeZone,
-                                 categoryID: UUID?, source: ActivitySource) -> Activity {
+                                 categoryID: UUID?, source: ActivitySource,
+                                 frequency: RecurrenceRule.Frequency = .weekly, interval: Int = 1, weekdayOrdinal: Int? = nil) -> Activity {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
         func instant(_ day: LocalDate, _ time: LocalCommand.TimeOfDay) -> Date {
             calendar.date(from: DateComponents(year: day.year, month: day.month, day: day.day, hour: time.hour, minute: time.minute))!
         }
         var day = from
-        for _ in 0..<7 {
-            let weekday = calendar.component(.weekday, from: instant(day, .init(hour: 12, minute: 0)))
-            if weekdays.contains(weekday) { break }
-            day = day.adding(days: 1)
+        if frequency == .weekly {
+            for _ in 0..<7 {
+                let weekday = calendar.component(.weekday, from: instant(day, .init(hour: 12, minute: 0)))
+                if weekdays.contains(weekday) { break }
+                day = day.adding(days: 1)
+            }
+        } else if frequency == .monthly, let ordinal = weekdayOrdinal {
+            // First day from `from` that is, say, the first Thursday of its month.
+            for _ in 0..<70 {
+                let noon = instant(day, .init(hour: 12, minute: 0))
+                if weekdays.contains(calendar.component(.weekday, from: noon)), RecurrenceRule.isOrdinal(ordinal, noon, calendar: calendar) { break }
+                day = day.adding(days: 1)
+            }
         }
         let begin = instant(day, start)
         var finish = end.map { instant(day, $0) }
         if let f = finish, f <= begin { finish = f.addingTimeInterval(86_400) }
-        let rule = RecurrenceRule(frequency: .weekly, weekdays: weekdays,
-                                  until: until.map { instant($0, .init(hour: 23, minute: 59)) })
+        let rule = RecurrenceRule(frequency: frequency, interval: interval,
+                                  weekdays: frequency == .weekly || weekdayOrdinal != nil ? weekdays : [],
+                                  until: until.map { instant($0, .init(hour: 23, minute: 59)) }, weekdayOrdinal: weekdayOrdinal)
         return Activity(title: title, kind: kind, start: begin, end: kind == .reminder || kind == .alarm ? nil : finish,
                         timeZoneID: zone.identifier, anchor: .fixedZone, categoryID: categoryID, recurrence: rule, source: source)
     }

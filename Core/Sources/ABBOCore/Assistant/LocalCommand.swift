@@ -32,6 +32,17 @@ public struct LocalCommand: Hashable, Sendable {
     public var weekdays: Set<Int> = []
     public var repeatFrom: LocalDate?
     public var repeatUntil: LocalDate?
+    /// How the repetition advances: every week (on `weekdays`), every day, or every month.
+    public enum Rhythm: String, Hashable, Sendable { case weekly, daily, monthly }
+    public var rhythm: Rhythm = .weekly
+    /// Every `repeatInterval` weeks, days or months ("ogni due settimane").
+    public var repeatInterval = 1
+    /// Monthly on the n-th weekday ("il primo giovedì del mese": 1; "l'ultimo venerdì": -1).
+    public var monthOrdinal: Int?
+    /// Monthly on this day number ("il 5 di ogni mese").
+    public var monthDay: Int?
+    /// True when the message asks for a repeating series.
+    public var repeats: Bool { !weekdays.isEmpty || rhythm == .monthly }
     /// Time zone named in the message, such as America/Chicago for "fuso di New Orleans".
     public var timeZoneID: String?
     /// Every explicit calendar date in the message, sorted.
@@ -65,6 +76,62 @@ public enum RuleBasedParser {
         if negatives.contains(trimmed) { command.action = .decline; return command }
         if undoExact.contains(trimmed) || undoPhrases.contains(where: { trimmed.hasPrefix($0) }) {
             command.action = .undo; return command
+        }
+
+        // Repeat rhythm: "ogni due settimane", "ogni 3 giorni", "il primo giovedì del mese", "il 5 di ogni mese".
+        func markPhrase(_ phrase: String) {
+            let parts = phrase.split(separator: " ").map(String.init)
+            guard !parts.isEmpty else { return }
+            for i in tokens.indices where i + parts.count <= tokens.count && tokens[i..<(i + parts.count)].map(\.folded) == parts {
+                markUsed(&tokens, i..<(i + parts.count))
+            }
+        }
+        let countWords: [String: Int] = ["due": 2, "tre": 3, "quattro": 4, "cinque": 5, "sei": 6, "two": 2, "three": 3, "four": 4, "dos": 2, "tres": 3, "cuatro": 4]
+        for i in tokens.indices where ["ogni", "every", "cada"].contains(tokens[i].folded) && i + 2 < tokens.count {
+            guard let n = Int(tokens[i + 1].folded) ?? countWords[tokens[i + 1].folded], (2...12).contains(n) else { continue }
+            let unit = tokens[i + 2].folded
+            if ["settimane", "weeks", "semanas"].contains(unit) { command.repeatInterval = n; markUsed(&tokens, i...(i + 2)) }
+            else if ["giorni", "days", "dias"].contains(unit) { command.repeatInterval = n; command.rhythm = .daily; markUsed(&tokens, i...(i + 2)) }
+            else if ["mesi", "months", "meses"].contains(unit) { command.repeatInterval = n; command.rhythm = .monthly; markUsed(&tokens, i...(i + 2)) }
+        }
+        let alternateWeeks = ["settimane alterne", "una settimana si e una no", "una settimana si una no", "ogni altra settimana", "every other week",
+                              "every two weeks", "biweekly", "fortnightly", "semanas alternas", "ogni quindici giorni", "ogni 15 giorni", "ogni 14 giorni"]
+        for phrase in alternateWeeks where joined.contains(" \(phrase) ") {
+            command.repeatInterval = 2; markPhrase(phrase)
+            for i in tokens.indices where ["a", "ogni"].contains(tokens[i].folded) && i + 1 < tokens.count && tokens[i + 1].used && !tokens[i].used
+                && ["settimane", "una"].contains(tokens[i + 1].folded) { tokens[i].used = true }
+        }
+        if joined.contains(" a giorni alterni ") || joined.contains(" un giorno si e uno no ") || joined.contains(" every other day ") || joined.contains(" dias alternos ") {
+            command.repeatInterval = 2; command.rhythm = .daily
+            for phrase in ["a giorni alterni", "un giorno si e uno no", "every other day", "dias alternos"] { markPhrase(phrase) }
+        }
+        let monthPhrases = ["di ogni mese", "del mese", "ogni mese", "una volta al mese", "al mese", "mensile", "mensilmente", "every month", "each month",
+                            "of every month", "of each month", "of the month", "monthly", "cada mes", "del mes", "todos los meses", "al mes", "tutti i mesi"]
+        let monthly = command.rhythm == .monthly || monthPhrases.contains { joined.contains(" \($0) ") }
+        if monthly {
+            command.rhythm = .monthly
+            for phrase in monthPhrases where joined.contains(" \(phrase) ") { markPhrase(phrase) }
+            let ordinals: [String: Int] = ["primo": 1, "prima": 1, "secondo": 2, "seconda": 2, "terzo": 3, "terza": 3, "quarto": 4, "quarta": 4,
+                                           "ultimo": -1, "ultima": -1, "first": 1, "second": 2, "third": 3, "fourth": 4, "last": -1,
+                                           "primer": 1, "segundo": 2, "tercer": 3, "cuarto": 4]
+            for i in tokens.indices where i + 1 < tokens.count && weekdays[tokens[i + 1].folded] != nil {
+                guard let ordinal = ordinals[tokens[i].folded] else { continue }
+                command.monthOrdinal = ordinal; tokens[i].used = true
+                if i > 0, ["il", "l'", "la", "the", "el", "ogni", "every", "on"].contains(tokens[i - 1].folded) { tokens[i - 1].used = true }
+            }
+            if command.monthOrdinal == nil {
+                for i in tokens.indices where !tokens[i].used && i > 0 && ["il", "the", "el", "ogni", "on", "each", "every", "giorno"].contains(tokens[i - 1].folded) {
+                    let digits = tokens[i].folded.replacingOccurrences(of: #"(st|nd|rd|th)$"#, with: "", options: .regularExpression)
+                    guard let n = Int(digits), (1...31).contains(n), i + 1 >= tokens.count || months[tokens[i + 1].folded] == nil else { continue }
+                    command.monthDay = n; tokens[i].used = true; tokens[i - 1].used = true
+                    break
+                }
+            }
+        }
+        // "ogni secondo sabato", "every other Saturday": every two weeks on that day.
+        for i in tokens.indices where !monthly && ["ogni", "every"].contains(tokens[i].folded) && i + 2 < tokens.count
+            && ["secondo", "seconda", "other", "altro", "altra"].contains(tokens[i + 1].folded) && weekdays[tokens[i + 2].folded] != nil {
+            command.repeatInterval = 2; tokens[i + 1].used = true
         }
 
         // Dates, times and durations, marking the words they use.
@@ -316,6 +383,34 @@ public enum RuleBasedParser {
             dates.removeAll { weekdayDates.contains($0) && !explicitDates.contains($0) }
         }
         command.allDates = sortedExplicit
+
+        // A rhythm other than every week ("ogni 3 giorni", "il 5 di ogni mese", "ogni due settimane").
+        if command.rhythm != .weekly || command.repeatInterval > 1 {
+            func weekday(of day: LocalDate) -> Int { calendar.component(.weekday, from: day.startOfDay(in: timeZone).addingTimeInterval(43_200)) }
+            let untilCue = joined.contains(" fino ") || joined.contains(" until ") || joined.contains(" hasta ") || joined.contains(" till ")
+            if command.repeatFrom == nil, command.repeatUntil == nil, untilCue, let last = sortedExplicit.last {
+                command.repeatUntil = last
+                if sortedExplicit.count >= 2 { command.repeatFrom = sortedExplicit.first }
+                dates.removeAll { $0 == last }
+            }
+            switch command.rhythm {
+            case .daily:
+                command.weekdays = Set(1...7)
+            case .weekly:
+                if command.weekdays.isEmpty { command.weekdays = weekdaySet.isEmpty ? [weekday(of: dates.first ?? today)] : weekdaySet }
+            case .monthly:
+                command.weekdays = command.monthOrdinal != nil ? weekdaySet : []
+                if command.monthOrdinal != nil, weekdaySet.isEmpty { command.monthOrdinal = nil }
+                if let n = command.monthDay {
+                    var day = command.repeatFrom ?? today
+                    for _ in 0..<62 where day.day != n { day = day.adding(days: 1) }
+                    dates = [day]
+                } else if command.monthOrdinal != nil {
+                    dates = [command.repeatFrom ?? today]
+                }
+            }
+            if command.repeatFrom == nil, command.rhythm == .monthly || command.rhythm == .daily, let first = dates.first { command.repeatFrom = first }
+        }
 
         // Action.
         var verb = tokens.firstIndex { !$0.used && actionWords[$0.folded] != nil }
