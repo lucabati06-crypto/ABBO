@@ -19,7 +19,8 @@ packages:
 targets:
   ABBO:
     type: application
-    supportedDestinations: [iOS, macOS]
+    # Mac only for now (free Apple ID). Add iOS back here when the iPhone version starts; the code is already cross-platform.
+    supportedDestinations: [macOS]
     sources:
       - path: App/Sources
       - path: App/Resources
@@ -31,8 +32,6 @@ targets:
       properties:
         CFBundleDisplayName: ABBO
         LSApplicationCategoryType: public.app-category.productivity
-        UILaunchScreen: {}
-        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.lucabati.abbo

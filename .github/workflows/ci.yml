@@ -17,7 +17,7 @@ jobs:
         run: swift test
 
   app-build:
-    name: Build iPhone and Mac app
+    name: Build Mac app
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
@@ -25,7 +25,5 @@ jobs:
         run: xcodebuild -version
       - name: Generate Xcode project
         run: brew install xcodegen && xcodegen generate
-      - name: Build for iOS Simulator
-        run: xcodebuild -project ABBO.xcodeproj -scheme ABBO -destination 'generic/platform=iOS Simulator' build CODE_SIGNING_ALLOWED=NO | tail -50
       - name: Build for macOS
         run: xcodebuild -project ABBO.xcodeproj -scheme ABBO -destination 'generic/platform=macOS' build CODE_SIGNING_ALLOWED=NO | tail -50
