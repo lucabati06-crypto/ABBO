@@ -68,7 +68,7 @@ final class AppleIntelligenceInterpreter {
     func interpret(_ text: String, rules: LocalCommand, now: Date, timeZone: TimeZone, categories: [String]) async -> LocalCommand? {
         guard isAvailable else { return nil }
         // Short answers and exact commands are already certain.
-        if [.confirm, .decline, .undo, .list].contains(rules.action) { return nil }
+        if [.confirm, .decline, .undo, .list, .tooComplex].contains(rules.action) { return nil }
 
         let formatter = DateFormatter()
         formatter.timeZone = timeZone

@@ -3,7 +3,7 @@ import Foundation
 /// A chat request understood without a paid AI: by Apple's on-device model or by `RuleBasedParser`.
 public struct LocalCommand: Hashable, Sendable {
     public enum Action: String, Sendable, CaseIterable {
-        case create, move, delete, complete, list, undo, confirm, decline, unknown
+        case create, move, delete, complete, list, undo, confirm, decline, unknown, tooComplex
     }
 
     public struct TimeOfDay: Hashable, Sendable {
@@ -198,6 +198,10 @@ public enum RuleBasedParser {
             command.time = times.first { !$0.isEnd }?.0
             command.endTime = times.first { $0.isEnd }?.0
             if command.action == .list, command.date == nil { command.date = today }
+            // Free mode only handles one short request. A long description is not turned into a junk item.
+            if command.action == .create, title.count > 8 || dates.count > 1 && times.count > 2 {
+                command.action = .tooComplex
+            }
         }
         return command
     }
@@ -386,7 +390,7 @@ public enum RuleBasedParser {
     static let actionWords: [String: LocalCommand.Action] = [
         "aggiungi": .create, "crea": .create, "creare": .create, "metti": .create, "mettimi": .create, "inserisci": .create, "segna": .create,
         "programma": .create, "pianifica": .create, "prenota": .create, "nuovo": .create, "nuova": .create,
-        "add": .create, "create": .create, "schedule": .create, "put": .create, "book": .create, "plan": .create, "new": .create,
+        "add": .create, "create": .create, "schedule": .create, "put": .create, "book": .create, "plan": .create,
         "agrega": .create, "anade": .create, "pon": .create, "programa": .create,
         "sposta": .move, "spostare": .move, "spostami": .move, "rimanda": .move, "anticipa": .move, "posticipa": .move, "cambia": .move,
         "move": .move, "reschedule": .move, "postpone": .move, "push": .move, "mueve": .move, "cambia_": .move, "pasa": .move,

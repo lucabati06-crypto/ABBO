@@ -46,6 +46,8 @@ public final class LocalAssistant {
             return reply(t.nothingPending)
         case .unknown:
             return reply(t.help)
+        case .tooComplex:
+            return reply(t.tooComplex)
         default:
             return execute(command, messageID: messageID, allowOverlaps: false)
         }
@@ -341,6 +343,12 @@ struct Phrases {
     var weekHeader: String { pick("Nei prossimi 7 giorni:", "In the next 7 days:", "En los próximos 7 días:") }
     var nothingToUndo: String { pick("Non trovo nessuna modifica fatta dalla chat da annullare.", "I can't find a chat change to undo.", "No encuentro cambios del chat para deshacer.") }
     var alreadyDone: String { pick("Questa richiesta era già stata eseguita, non l'ho ripetuta.", "That request was already done; I didn't repeat it.", "Esa petición ya estaba hecha.") }
+
+    var tooComplex: String {
+        pick("Questo messaggio contiene più richieste insieme. Senza un'AI a pagamento capisco una cosa per volta, per esempio \"Tennis lunedì alle 6 fino alle 9\". Non ho cambiato niente.",
+             "That message holds several requests at once. Without a paid AI I understand one thing at a time, for example \"Tennis Monday 6am to 9am\". Nothing was changed.",
+             "Ese mensaje tiene varias peticiones. Sin una IA de pago entiendo una cosa cada vez. No cambié nada.")
+    }
 
     var help: String {
         pick("""
