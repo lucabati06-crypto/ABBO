@@ -329,12 +329,12 @@ struct Composer: View {
             if !model.pendingAttachments.isEmpty || preparing {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
-                        ForEach(model.pendingAttachments.indices, id: \.self) { index in
+                        ForEach(model.pendingAttachments, id: \.attachment.id) { prepared in
                             HStack(spacing: 4) {
                                 Image(systemName: "doc")
-                                Text(model.pendingAttachments[index].attachment.fileName).lineLimit(1)
+                                Text(prepared.attachment.fileName).lineLimit(1)
                                 Button {
-                                    model.pendingAttachments.remove(at: index)
+                                    model.pendingAttachments.removeAll { $0.attachment.id == prepared.attachment.id }
                                 } label: { Image(systemName: "xmark.circle.fill") }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("Remove attachment")

@@ -32,9 +32,7 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     func requestPermissions() async -> Bool {
-        let speech = await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0 == .authorized) }
-        }
+        let speech = await Self.requestSpeechAuthorization()
         let microphone = await AVCaptureDevice.requestAccess(for: .audio)
         return speech && microphone
     }
@@ -60,11 +58,8 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate {
         let input = audioEngine.inputNode
         let format = input.outputFormat(forBus: 0)
         input.removeTap(onBus: 0)
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            request.append(buffer)
-            let level = Self.rms(buffer)
-            Task { @MainActor in self?.level = level }
-        }
+        input.installTap(onBus: 0, bufferSize: 1024, format: format,
+                         block: Self.makeTapBlock(request: request) { [weak self] level in self?.level = level })
         audioEngine.prepare()
         do {
             try audioEngine.start()
@@ -73,7 +68,7 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate {
             return
         }
         state = .listening
-        task = recognizer.recognitionTask(with: request) { [weak self] result, error in
+        task = recognizer.recognitionTask(with: request) { @Sendable [weak self] result, error in
             let text = result?.bestTranscription.formattedString
             let finished = (result?.isFinal ?? false) || error != nil
             Task { @MainActor in
@@ -81,6 +76,25 @@ final class SpeechService: NSObject, AVSpeechSynthesizerDelegate {
                 if let text { self.transcript = text }
                 if finished { self.finishListening() }
             }
+        }
+    }
+
+    /// System callbacks arrive on background queues, so they must not be main-actor closures.
+    nonisolated private static func requestSpeechAuthorization() async -> Bool {
+        await withCheckedContinuation { continuation in
+            SFSpeechRecognizer.requestAuthorization { @Sendable status in
+                continuation.resume(returning: status == .authorized)
+            }
+        }
+    }
+
+    nonisolated private static func makeTapBlock(request: SFSpeechAudioBufferRecognitionRequest,
+                                                 onLevel: @escaping @MainActor @Sendable (Double) -> Void) -> AVAudioNodeTapBlock {
+        nonisolated(unsafe) let request = request
+        return { buffer, _ in
+            request.append(buffer)
+            let level = rms(buffer)
+            Task { @MainActor in onLevel(level) }
         }
     }
 

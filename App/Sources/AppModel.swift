@@ -527,8 +527,18 @@ final class AppModel {
             isLocked = false
             return
         }
-        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock ABBO") { success, _ in
-            Task { @MainActor in if success { self.isLocked = false } }
+        Task {
+            if await Self.authenticate(context) { self.isLocked = false }
+        }
+    }
+
+    /// LocalAuthentication answers on a background queue, so the callback must not be main-actor isolated.
+    nonisolated private static func authenticate(_ context: LAContext) async -> Bool {
+        nonisolated(unsafe) let context = context
+        return await withCheckedContinuation { continuation in
+            context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock ABBO") { @Sendable success, _ in
+                continuation.resume(returning: success)
+            }
         }
     }
 

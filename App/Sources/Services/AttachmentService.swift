@@ -74,9 +74,9 @@ enum AttachmentService {
         return Prepared(attachment: attachment, blocks: blocks, icsEvents: ics, warning: warning)
     }
 
-    static func recognizeText(in data: Data) async -> String? {
+    nonisolated static func recognizeText(in data: Data) async -> String? {
         await withCheckedContinuation { continuation in
-            let request = VNRecognizeTextRequest { request, _ in
+            let request = VNRecognizeTextRequest { @Sendable request, _ in
                 let lines = (request.results as? [VNRecognizedTextObservation])?.compactMap { $0.topCandidates(1).first?.string }
                 continuation.resume(returning: lines?.joined(separator: "\n"))
             }
