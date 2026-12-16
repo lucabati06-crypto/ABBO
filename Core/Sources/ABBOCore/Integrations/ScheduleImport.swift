@@ -16,6 +16,21 @@ public struct ScheduleGridEntry: Hashable, Sendable {
     }
 }
 
+/// A class box as measured from a picture, before cleaning.
+public struct RawGridBlock: Hashable, Sendable {
+    public var title: String
+    public var weekday: Int
+    public var startMinutes: Double
+    public var endMinutes: Double
+
+    public init(title: String, weekday: Int, startMinutes: Double, endMinutes: Double) {
+        self.title = title
+        self.weekday = weekday
+        self.startMinutes = startMinutes
+        self.endMinutes = endMinutes
+    }
+}
+
 public struct ScheduleImportResult: Sendable {
     public var proposal: ImportProposal
     /// Extra things mentioned in the message that still need information, such as tennis without days.
@@ -78,6 +93,57 @@ public enum ScheduleImport {
 
         let proposal = ImportProposal(candidates: ImportPlanner.annotate(candidates, engine: engine))
         return ScheduleImportResult(proposal: proposal, needsDays: needsDays, zoneID: zone.identifier, from: from, until: until, language: whole.language)
+    }
+
+    /// Cleans what was read from a picture: removes OCR junk from course codes, lets the same course on different days
+    /// agree on one spelling, snaps starts to the quarter hour and durations to 5 minutes.
+    public static func tidy(_ blocks: [RawGridBlock]) -> [ScheduleGridEntry] {
+        var cleaned = blocks.map { block -> RawGridBlock in
+            var copy = block
+            copy.title = cleanCode(block.title)
+            return copy
+        }.filter { $0.title.count >= 3 && $0.endMinutes > $0.startMinutes }
+
+        // Same time slot and nearly the same code: take the most common spelling.
+        for i in cleaned.indices {
+            let similar = cleaned.filter {
+                abs($0.startMinutes - cleaned[i].startMinutes) < 10 && abs($0.endMinutes - cleaned[i].endMinutes) < 10
+                    && editDistance($0.title, cleaned[i].title) <= 3
+            }
+            let counts = Dictionary(grouping: similar.map(\.title), by: { $0 }).mapValues(\.count)
+            if let best = counts.max(by: { ($0.value, -$0.key.count) < ($1.value, -$1.key.count) }) { cleaned[i].title = best.key }
+        }
+
+        return cleaned.map { block in
+            let start = Int((block.startMinutes / 15).rounded()) * 15
+            let duration = max(15, Int(((block.endMinutes - block.startMinutes) / 5).rounded()) * 5)
+            let end = min(24 * 60 - 1, start + duration)
+            return ScheduleGridEntry(title: block.title, weekday: block.weekday,
+                                     start: .init(hour: start / 60, minute: start % 60), end: .init(hour: end / 60, minute: end % 60))
+        }
+    }
+
+    /// Keeps letters, digits and dashes (ASCII only), as course codes like "ACCT-B203-002" are written.
+    static func cleanCode(_ text: String) -> String {
+        var result = String(text.unicodeScalars.filter { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-") }.map(Character.init))
+        while result.hasSuffix("-") { result.removeLast() }
+        while result.hasPrefix("-") { result.removeFirst() }
+        return result
+    }
+
+    static func editDistance(_ a: String, _ b: String) -> Int {
+        let x = Array(a), y = Array(b)
+        if x.isEmpty { return y.count }
+        if y.isEmpty { return x.count }
+        var previous = Array(0...y.count)
+        for i in 1...x.count {
+            var current = [i] + Array(repeating: 0, count: y.count)
+            for j in 1...y.count {
+                current[j] = min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (x[i - 1] == y[j - 1] ? 0 : 1))
+            }
+            previous = current
+        }
+        return previous[y.count]
     }
 
     /// A weekly series starting on the first matching weekday on or after `from`, in `zone`.

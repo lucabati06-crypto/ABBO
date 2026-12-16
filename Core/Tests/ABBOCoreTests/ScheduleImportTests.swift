@@ -59,4 +59,20 @@ struct ScheduleImportTests {
         #expect(tennis.end == date(2027, 1, 18, 9))
         #expect(tennis.recurrence?.until != nil)
     }
+
+    @Test("OCR junk is cleaned and times snap like the real timetable")
+    func tidyReading() {
+        let raw = [
+            RawGridBlock(title: "ACCT-B203-002źłź", weekday: 2, startMinutes: 695, endMinutes: 745),
+            RawGridBlock(title: "ACCT-B203-002", weekday: 4, startMinutes: 695, endMinutes: 745),
+            RawGridBlock(title: "ACCT-2202-002", weekday: 6, startMinutes: 695, endMinutes: 745),
+            RawGridBlock(title: "BA-B101-002", weekday: 3, startMinutes: 575, endMinutes: 650),
+            RawGridBlock(title: "MGT-B300-05łł", weekday: 3, startMinutes: 1020, endMinutes: 1095),
+        ]
+        let tidy = ScheduleImport.tidy(raw)
+        #expect(tidy.filter { $0.title == "ACCT-B203-002" }.count == 3)
+        #expect(tidy[0].start == .init(hour: 11, minute: 30) && tidy[0].end == .init(hour: 12, minute: 20))
+        #expect(tidy[3].start == .init(hour: 9, minute: 30) && tidy[3].end == .init(hour: 10, minute: 45))
+        #expect(tidy[4].title == "MGT-B300-05")
+    }
 }

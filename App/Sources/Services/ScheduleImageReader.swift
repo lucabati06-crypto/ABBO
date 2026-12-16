@@ -133,14 +133,10 @@ enum ScheduleImageReader {
         let lastHour = hours.map(\.0).max() ?? 0
         let gridBottom = CGFloat(lineA + b * (lastHour + 1))
 
-        func time(atY y: Double) -> LocalCommand.TimeOfDay {
-            let minutes = Int((((y - lineA) / b) * 60 / 5).rounded()) * 5
-            let clamped = max(0, min(24 * 60 - 5, minutes))
-            return .init(hour: clamped / 60, minute: clamped % 60)
-        }
+        func minutes(atY y: Double) -> Double { ((y - lineA) / b) * 60 }
 
         // 3. Course labels inside the grid, and the box around each one.
-        var result: [ScheduleGridEntry] = []
+        var result: [RawGridBlock] = []
         var usedBoxes: [(Int, Double, Double)] = []
         for word in words.sorted(by: { $0.rect.minY < $1.rect.minY }) {
             let text = word.text
@@ -156,12 +152,9 @@ enum ScheduleImageReader {
             // A second text line inside the same box (room, title) is not a new class.
             if usedBoxes.contains(where: { $0.0 == day && startY >= $0.1 - 2 && startY <= $0.2 }) { continue }
             usedBoxes.append((day, startY, endY))
-            let start = time(atY: startY)
-            var end = time(atY: endY)
-            if end.hour * 60 + end.minute <= start.hour * 60 + start.minute { end = .init(hour: min(23, start.hour + 1), minute: start.minute) }
-            result.append(ScheduleGridEntry(title: text, weekday: day, start: start, end: end))
+            result.append(RawGridBlock(title: text, weekday: day, startMinutes: minutes(atY: startY), endMinutes: minutes(atY: endY)))
         }
-        return result
+        return ScheduleImport.tidy(result)
     }
 }
 
