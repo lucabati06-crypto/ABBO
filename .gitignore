@@ -5,3 +5,4 @@ Core/.swiftpm/
 DerivedData/
 *.xcodeproj/
 xcuserdata/
+App/Info.plist
