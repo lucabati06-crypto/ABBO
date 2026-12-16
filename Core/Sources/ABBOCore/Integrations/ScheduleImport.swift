@@ -97,7 +97,7 @@ public enum ScheduleImport {
 
     /// Cleans what was read from a picture: removes OCR junk from course codes, lets the same course on different days
     /// agree on one spelling, snaps starts to the quarter hour and durations to 5 minutes.
-    public static func tidy(_ blocks: [RawGridBlock]) -> [ScheduleGridEntry] {
+    nonisolated public static func tidy(_ blocks: [RawGridBlock]) -> [ScheduleGridEntry] {
         var cleaned = blocks.map { block -> RawGridBlock in
             var copy = block
             copy.title = cleanCode(block.title)
@@ -124,14 +124,14 @@ public enum ScheduleImport {
     }
 
     /// Keeps letters, digits and dashes (ASCII only), as course codes like "ACCT-B203-002" are written.
-    static func cleanCode(_ text: String) -> String {
+    nonisolated static func cleanCode(_ text: String) -> String {
         var result = String(text.unicodeScalars.filter { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-") }.map(Character.init))
         while result.hasSuffix("-") { result.removeLast() }
         while result.hasPrefix("-") { result.removeFirst() }
         return result
     }
 
-    static func editDistance(_ a: String, _ b: String) -> Int {
+    nonisolated static func editDistance(_ a: String, _ b: String) -> Int {
         let x = Array(a), y = Array(b)
         if x.isEmpty { return y.count }
         if y.isEmpty { return x.count }
