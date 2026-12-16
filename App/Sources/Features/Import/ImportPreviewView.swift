@@ -68,6 +68,15 @@ private struct CandidateRow: View {
                             if candidate.activity.end != nil { candidate.activity.end = new.addingTimeInterval(duration) }
                         }))
                         .labelsHidden()
+                        .environment(\.timeZone, candidate.activity.timeZone)
+                        if candidate.activity.end != nil {
+                            Text("–")
+                            DatePicker("End", selection: Binding(get: { candidate.activity.end ?? Date() }, set: { new in
+                                if let start = candidate.activity.start, new > start { candidate.activity.end = new }
+                            }), displayedComponents: .hourAndMinute)
+                            .labelsHidden()
+                            .environment(\.timeZone, candidate.activity.timeZone)
+                        }
                     } else if let day = candidate.activity.day {
                         Text(model.format.day(day.startOfDay(in: model.preferences.timeZone))).font(ABBOFont.callout)
                     }
@@ -81,6 +90,9 @@ private struct CandidateRow: View {
                     .labelsHidden()
                     .frame(maxWidth: 160)
                 }
+                if let rule = candidate.activity.recurrence {
+                    Text(repeatText(rule)).font(ABBOFont.caption).foregroundStyle(ABBOColor.secondaryText)
+                }
                 if candidate.isDuplicate { flag("Looks like something already in your calendar", "doc.on.doc") }
                 if !candidate.conflicts.isEmpty { flag("Overlaps: \(candidate.conflicts.joined(separator: ", "))", "exclamationmark.triangle") }
                 if let problem = candidate.problem { flag(problem, "xmark.octagon") }
@@ -90,6 +102,16 @@ private struct CandidateRow: View {
         }
         .opacity(candidate.include ? 1 : 0.5)
         .padding(.vertical, 4)
+    }
+
+    private func repeatText(_ rule: RecurrenceRule) -> String {
+        let symbols = model.calendar.shortWeekdaySymbols
+        let days = rule.weekdays.sorted { (($0 + 5) % 7) < (($1 + 5) % 7) }.map { symbols[$0 - 1] }.joined(separator: ", ")
+        var text = "Every week" + (days.isEmpty ? "" : " on \(days)")
+        if let until = rule.until { text += " until \(model.format.day(until, style: "d MMM yyyy"))" }
+        let zone = candidate.activity.timeZoneID
+        if zone != model.preferences.timeZoneID { text += " · \(zone) time" }
+        return text
     }
 
     private func flag(_ text: String, _ icon: String) -> some View {

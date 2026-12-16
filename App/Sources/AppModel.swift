@@ -2,6 +2,7 @@ import SwiftUI
 import SwiftData
 import ABBOCore
 import LocalAuthentication
+import UniformTypeIdentifiers
 
 enum SidebarItem: Hashable {
     case chat, search, calendar, statistics, history, profile
@@ -401,7 +402,23 @@ final class AppModel {
         isSending = true
         if assistant.model == nil {
             // Free mode: Apple Intelligence on this Mac, or simple rules. No paid AI.
-            if attachments.contains(where: { $0.icsEvents == nil }) {
+            let images = attachments.filter { UTType($0.attachment.contentType)?.conforms(to: .image) == true }
+            var entries: [ScheduleGridEntry] = []
+            for image in images { entries += await ScheduleImageReader.read(imageAt: image.attachment.storedPath) }
+            if !entries.isEmpty {
+                let result = ScheduleImport.build(entries: entries, message: text, now: Date(), defaultZone: preferences.timeZone,
+                                                  categories: categories, engine: engine, fallbackLanguage: preferences.interfaceLanguage)
+                localAssistant.rememberSchedule(zoneID: result.zoneID, from: result.from, until: result.until)
+                importProposal = result.proposal
+                isSending = false
+                saveMessage(Message(role: .assistant, text: scheduleReply(result)))
+                return
+            }
+            if !images.isEmpty, attachments.allSatisfy({ $0.icsEvents == nil }) {
+                saveMessage(Message(role: .assistant, text: preferences.interfaceLanguage == "it"
+                    ? "Nella foto non ho trovato un orario settimanale (giorni in alto e ore a sinistra). Senza la chiave Claude leggo solo quel tipo di immagine e i file calendario (.ics)."
+                    : "I couldn't find a weekly timetable in the picture (days across the top, hours on the left). Without a Claude key I can only read that kind of picture and calendar files (.ics)."))
+            } else if attachments.contains(where: { $0.icsEvents == nil }) {
                 saveMessage(Message(role: .assistant, text: "Reading PDFs, photos and documents needs the Claude assistant (Settings › Memory & AI). Calendar files (.ics) work without it."))
             }
             guard !text.isEmpty else { isSending = false; return }
@@ -421,6 +438,35 @@ final class AppModel {
         if voiceConversation || preferences.speakReplies {
             speech.speak(reply.text, rate: preferences.speechRate, voiceIdentifier: preferences.voiceIdentifier)
         }
+    }
+
+    /// Summary of a timetable read from a picture, in the user's language. Nothing is saved until the preview is confirmed.
+    private func scheduleReply(_ result: ScheduleImportResult) -> String {
+        let format = format
+        let zone = TimeZone(identifier: result.zoneID) ?? preferences.timeZone
+        let from = format.day(result.from.startOfDay(in: zone).addingTimeInterval(43_200), style: "d MMMM yyyy")
+        let until = result.until.map { format.day($0.startOfDay(in: zone).addingTimeInterval(43_200), style: "d MMMM yyyy") }
+        let count = result.proposal.candidates.count
+        let italian = result.language == "it" || (result.language != "en" && preferences.interfaceLanguage == "it")
+        var text: String
+        if italian {
+            text = "Ho letto \(count) lezioni dalla foto. Si ripetono ogni settimana dal \(from)\(until.map { " al \($0)" } ?? "") nel fuso \(result.zoneID). Controlla gli orari nell'anteprima e premi Aggiungi: finché non confermi non salvo niente."
+            if zone.identifier != preferences.timeZoneID {
+                text += " Il calendario mostra le ore nel fuso \(preferences.timeZoneID), quindi le vedrai spostate, ma restano giuste a New Orleans."
+            }
+            for item in result.needsDays {
+                let time = item.time.map { String(format: "%02d:%02d", $0.hour, $0.minute) } ?? ""
+                let end = item.endTime.map { String(format: "–%02d:%02d", $0.hour, $0.minute) } ?? ""
+                text += "\n\nPer \"\(item.title)\" \(time)\(end): in quali giorni? Scrivimi per esempio \"\(item.title) lunedì e mercoledì dalle \(time) alle \(end.dropFirst())\"."
+            }
+        } else {
+            text = "I read \(count) classes from the picture. They repeat weekly from \(from)\(until.map { " to \($0)" } ?? "") in \(result.zoneID) time. Check the times in the preview and press Add: nothing is saved until you confirm."
+            for item in result.needsDays {
+                let time = item.time.map { String(format: "%02d:%02d", $0.hour, $0.minute) } ?? ""
+                text += "\n\nFor \"\(item.title)\" at \(time): which days? For example \"\(item.title) Monday and Wednesday 6 to 9\"."
+            }
+        }
+        return text
     }
 
     /// Removes a message from the conversation. Never deletes the activities it created (spec §51).

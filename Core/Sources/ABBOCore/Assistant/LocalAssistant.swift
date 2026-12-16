@@ -9,6 +9,12 @@ public final class LocalAssistant {
     /// A request waiting for more information (a time) or for the user's yes (an overlap).
     private var pending: LocalCommand?
     private var pendingNeedsConfirmation = false
+    /// Time zone and date range of the last timetable import, reused for follow-ups like "tennis Monday and Wednesday 6 to 9".
+    private var scheduleContext: (zoneID: String, from: LocalDate, until: LocalDate?)?
+
+    public func rememberSchedule(zoneID: String, from: LocalDate, until: LocalDate?) {
+        scheduleContext = (zoneID, from, until)
+    }
 
     public init(engine: CalendarEngine, now: @escaping () -> Date = Date.init) {
         self.engine = engine
@@ -41,6 +47,11 @@ public final class LocalAssistant {
             }
         }
 
+        if command.action == .create, !command.weekdays.isEmpty, let context = scheduleContext {
+            command.timeZoneID = command.timeZoneID ?? context.zoneID
+            if command.repeatUntil == nil { command.repeatFrom = command.repeatFrom ?? context.from; command.repeatUntil = context.until }
+        }
+
         switch command.action {
         case .confirm, .decline:
             return reply(t.nothingPending)
@@ -69,7 +80,8 @@ public final class LocalAssistant {
         }
     }
 
-    private var zone: TimeZone { engine.preferences.timeZone }
+    private var zoneOverride: TimeZone?
+    private var zone: TimeZone { zoneOverride ?? engine.preferences.timeZone }
 
     private func instant(_ day: LocalDate, _ time: LocalCommand.TimeOfDay) -> Date {
         var calendar = Calendar(identifier: .gregorian)
@@ -79,6 +91,8 @@ public final class LocalAssistant {
 
     private func create(_ command: LocalCommand, requestID: UUID, allowOverlaps: Bool, t: Phrases) -> AssistantReply {
         let prefs = engine.preferences
+        zoneOverride = command.timeZoneID.flatMap(TimeZone.init(identifier:))
+        defer { zoneOverride = nil }
         let category = engine.store.categories(includeDeleted: false).first { $0.name == command.categoryName }
         var kind = command.kind ?? .event
         let today = LocalDate(now(), in: zone)
@@ -95,11 +109,24 @@ public final class LocalAssistant {
             }
             if kind != .event { pending = command; return reply(t.askTime(title)) }
         }
-        if kind == .task, command.time != nil, command.date == nil, command.durationMinutes == nil { kind = .reminder }
-
-        var activity = Activity(title: title, kind: kind, timeZoneID: prefs.timeZoneID, categoryID: category?.id, source: .assistant)
-        let day = command.date ?? today
+        if kind == .task, command.time != nil, command.date == nil, command.durationMinutes == nil, command.weekdays.isEmpty { kind = .reminder }
         var note = ""
+
+        var activity = Activity(title: title, kind: kind, timeZoneID: zone.identifier, categoryID: category?.id, source: .assistant)
+        if !command.weekdays.isEmpty, let time = command.time, kind != .allDayEvent, kind != .deadline {
+            var end = command.endTime
+            if end == nil, kind == .event || kind == .task {
+                let total = time.hour * 60 + time.minute + (command.durationMinutes ?? 60)
+                end = .init(hour: min(23, total / 60), minute: total >= 24 * 60 ? 59 : total % 60)
+                if command.durationMinutes == nil { note = t.assumedHour }
+            }
+            let series = ScheduleImport.recurring(title: title, kind: kind == .task ? .event : kind, weekdays: command.weekdays, start: time, end: end,
+                                                  from: command.repeatFrom ?? command.date ?? today, until: command.repeatUntil, zone: zone,
+                                                  categoryID: category?.id, source: .assistant)
+            activity = series
+        }
+        let day = command.date ?? today
+        if !activity.isRecurring {
         switch kind {
         case .event:
             guard let time = command.time else { pending = command; return reply(t.askTime(title)) }
@@ -133,6 +160,7 @@ public final class LocalAssistant {
             activity.dueDate = instant(day, command.time ?? .init(hour: 23, minute: 59))
             activity.day = day
         }
+        }
         if let minutes = command.reminderMinutesBefore {
             activity.alerts = AlertOverride(rules: [AlertRule(trigger: .minutesBefore(minutes), mode: kind == .alarm ? .persistentAlarm : .sound)])
         }
@@ -143,7 +171,10 @@ public final class LocalAssistant {
             pendingNeedsConfirmation = true
             return reply(t.overlap(names(list)))
         }
-        return report(outcome, t: t, success: t.created(describe(activity, t: t)) + note)
+        var extra = note
+        if activity.isRecurring { extra = t.weekly(command.repeatUntil.map { describeDay($0, time: nil, t: t) }) + extra }
+        if activity.timeZoneID != prefs.timeZoneID { extra += t.zoneNote(activity.timeZoneID) }
+        return report(outcome, t: t, success: t.created(describe(activity, t: t)) + extra)
     }
 
     private func move(_ command: LocalCommand, requestID: UUID, allowOverlaps: Bool, t: Phrases) -> AssistantReply {
@@ -343,6 +374,15 @@ struct Phrases {
     var weekHeader: String { pick("Nei prossimi 7 giorni:", "In the next 7 days:", "En los próximos 7 días:") }
     var nothingToUndo: String { pick("Non trovo nessuna modifica fatta dalla chat da annullare.", "I can't find a chat change to undo.", "No encuentro cambios del chat para deshacer.") }
     var alreadyDone: String { pick("Questa richiesta era già stata eseguita, non l'ho ripetuta.", "That request was already done; I didn't repeat it.", "Esa petición ya estaba hecha.") }
+
+    func weekly(_ until: String?) -> String {
+        let end = until.map { pick(" fino a \($0)", " until \($0)", " hasta \($0)") } ?? ""
+        return pick(" Si ripete ogni settimana\(end).", " It repeats every week\(end).", " Se repite cada semana\(end).")
+    }
+
+    func zoneNote(_ zone: String) -> String {
+        pick(" Orario nel fuso \(zone).", " Time is in \(zone).", " Hora de \(zone).")
+    }
 
     var tooComplex: String {
         pick("Questo messaggio contiene più richieste insieme. Senza un'AI a pagamento capisco una cosa per volta, per esempio \"Tennis lunedì alle 6 fino alle 9\". Non ho cambiato niente.",
