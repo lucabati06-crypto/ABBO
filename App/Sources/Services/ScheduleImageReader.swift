@@ -1,12 +1,14 @@
 import Foundation
 import AppKit
 import Vision
+import OSLog
 import ABBOCore
 
 /// Reads a weekly timetable (like Loyola's "Spring 2027 Schedule") from a picture, entirely on the Mac:
 /// Vision finds the day headers, hour labels and course codes; the class boxes' top and bottom edges
 /// are measured from the pixels to get start and end times. No AI and no internet needed.
 enum ScheduleImageReader {
+    static let log = Logger(subsystem: "com.lucabati.abbo", category: "timetable")
     struct Word {
         var text: String
         var rect: CGRect   // pixels, origin at the top left
@@ -17,7 +19,9 @@ enum ScheduleImageReader {
               let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return [] }
         let words = await recognizeWords(cgImage)
         guard let pixels = PixelBuffer(cgImage) else { return [] }
-        return entries(from: words, pixels: pixels)
+        let found = entries(from: words, pixels: pixels)
+        log.notice("Timetable reader: \(cgImage.width)x\(cgImage.height), \(words.count) words, \(found.count) entries. Words: \(words.prefix(80).map(\.text).joined(separator: " | "), privacy: .public)")
+        return found
     }
 
     // MARK: Text recognition
@@ -62,6 +66,7 @@ enum ScheduleImageReader {
             }
             request.recognitionLevel = .accurate
             request.usesLanguageCorrection = false
+            request.minimumTextHeight = 0.004   // course codes in a full-screen screenshot are tiny
             let handler = VNImageRequestHandler(cgImage: image)
             do { try handler.perform([request]) } catch { continuation.resume(returning: []) }
         }

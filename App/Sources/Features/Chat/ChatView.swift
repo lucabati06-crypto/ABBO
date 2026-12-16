@@ -402,22 +402,46 @@ struct Composer: View {
         .frame(maxWidth: .infinity)
         .fileImporter(isPresented: $importing, allowedContentTypes: AttachmentService.allowedTypes, allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }
-            preparing = true
-            Task {
-                for url in urls {
-                    let access = url.startAccessingSecurityScopedResource()
-                    defer { if access { url.stopAccessingSecurityScopedResource() } }
-                    do {
-                        let prepared = try await AttachmentService.prepare(url, timeZone: model.preferences.timeZone)
-                        model.pendingAttachments.append(prepared)
-                    } catch {
-                        model.banner = "\(url.lastPathComponent) couldn't be read: \(error.localizedDescription)"
-                    }
-                }
-                preparing = false
-            }
+            attach(urls)
         }
+        // Files and screenshots can also be dragged onto the chat or pasted with ⌘V.
+        .dropDestination(for: URL.self) { urls, _ in
+            attach(urls)
+            return !urls.isEmpty
+        }
+        .onPasteCommand(of: [.fileURL, .png, .tiff, .image]) { _ in pasteFromClipboard() }
         .onAppear { if !compact { focused = true } }
+    }
+
+    private func attach(_ urls: [URL]) {
+        preparing = true
+        Task {
+            for url in urls {
+                let access = url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    let prepared = try await AttachmentService.prepare(url, timeZone: model.preferences.timeZone)
+                    model.pendingAttachments.append(prepared)
+                } catch {
+                    model.banner = "\(url.lastPathComponent) couldn't be read: \(error.localizedDescription)"
+                }
+            }
+            preparing = false
+        }
+    }
+
+    /// ⌘V: a copied file, or a copied picture (for example a screenshot taken with ⌃⇧⌘4).
+    private func pasteFromClipboard() {
+        let board = NSPasteboard.general
+        if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+            attach(urls)
+        } else if let image = NSImage(pasteboard: board), let tiff = image.tiffRepresentation,
+                  let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+            let file = FileManager.default.temporaryDirectory.appending(path: "Pasted image \(Int(Date().timeIntervalSince1970)).png")
+            if (try? png.write(to: file)) != nil { attach([file]) }
+        } else if let text = board.string(forType: .string) {
+            model.draft += text
+        }
     }
 
     private var isListening: Bool {

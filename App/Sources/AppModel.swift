@@ -1,4 +1,5 @@
 import SwiftUI
+import OSLog
 import SwiftData
 import ABBOCore
 import LocalAuthentication
@@ -29,6 +30,7 @@ struct EditorRequest: Identifiable {
 @MainActor
 @Observable
 final class AppModel {
+    nonisolated static let log = Logger(subsystem: "com.lucabati.abbo", category: "chat")
     let store: SwiftDataCalendarStore
     let engine: CalendarEngine
     let executor: ToolExecutor
@@ -405,6 +407,7 @@ final class AppModel {
             let images = attachments.filter { UTType($0.attachment.contentType)?.conforms(to: .image) == true }
             var entries: [ScheduleGridEntry] = []
             for image in images { entries += await ScheduleImageReader.read(imageAt: image.attachment.storedPath) }
+            Self.log.notice("Free chat: \(attachments.count) attachments, \(images.count) images, \(entries.count) timetable entries")
             if !entries.isEmpty {
                 let result = ScheduleImport.build(entries: entries, message: text, now: Date(), defaultZone: preferences.timeZone,
                                                   categories: categories, engine: engine, fallbackLanguage: preferences.interfaceLanguage)
@@ -422,6 +425,16 @@ final class AppModel {
                 saveMessage(Message(role: .assistant, text: "Reading PDFs, photos and documents needs the Claude assistant (Settings › Memory & AI). Calendar files (.ics) work without it."))
             }
             guard !text.isEmpty else { isSending = false; return }
+            let folded = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+            let mentionsPicture = ["classi", "lezioni", "orario delle", "foto", "screenshot", "schedule", "classes", "timetable", "immagine", "picture"]
+                .contains { folded.contains($0) }
+            if images.isEmpty, mentionsPicture {
+                isSending = false
+                saveMessage(Message(role: .assistant, text: preferences.interfaceLanguage == "it" || folded.contains("classi") || folded.contains("lezioni")
+                    ? "Non vedo nessuna foto allegata a questo messaggio. Aggiungila con il pulsante + accanto al campo di testo (oppure trascinala nella chat), poi rimanda il messaggio: leggo l'orario dalla foto e ti mostro un'anteprima."
+                    : "I don't see a picture attached to this message. Add it with the + button next to the text field (or drag it onto the chat), then send again: I'll read the timetable and show you a preview."))
+                return
+            }
             let rules = RuleBasedParser.parse(text, now: Date(), timeZone: preferences.timeZone, categories: categories,
                                               fallbackLanguage: preferences.interfaceLanguage)
             let smart = await appleInterpreter.interpret(text, rules: rules, now: Date(), timeZone: preferences.timeZone,
