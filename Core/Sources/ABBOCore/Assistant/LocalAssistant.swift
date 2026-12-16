@@ -30,7 +30,8 @@ public final class LocalAssistant {
                 pending = nil
                 pendingNeedsConfirmation = false
                 if command.action == .confirm { return execute(waiting, messageID: messageID, allowOverlaps: true) }
-                if command.action == .decline { return reply(t.okNothing) }
+                // "annulla" while ABBO is asking about an overlap means "don't save it", not "undo my last change".
+                if command.action == .decline || command.action == .undo { return reply(t.okNothing) }
             } else if command.action == .unknown || (command.action == .create && command.title.isEmpty) {
                 var merged = waiting
                 merged.date = command.date ?? merged.date
@@ -62,6 +63,27 @@ public final class LocalAssistant {
         default:
             return execute(command, messageID: messageID, allowOverlaps: false)
         }
+    }
+
+    /// Several requests in one message ("cancella il dentista e metti palestra venerdì alle 15"), carried out in order.
+    /// Stops at the first one that needs an answer, so the question is never lost among other replies.
+    public func handleAll(_ commands: [LocalCommand], messageID: UUID) -> AssistantReply {
+        guard commands.count > 1 else { return handle(commands.first ?? LocalCommand(), messageID: messageID) }
+        var texts: [String] = []
+        var batches: [UUID] = []
+        var isError = false
+        for (index, command) in commands.enumerated() {
+            let id = AssistantService.stableID("part|\(messageID.uuidString)|\(index)")
+            let result = handle(command, messageID: id)
+            texts.append(result.text)
+            batches += result.batchIDs
+            isError = isError || result.isError
+            if pending != nil {
+                if index + 1 < commands.count { texts.append(Phrases(language: command.language).restWaits) }
+                break
+            }
+        }
+        return AssistantReply(text: texts.joined(separator: "\n"), batchIDs: batches, isError: isError)
     }
 
     // MARK: Execution
@@ -120,8 +142,10 @@ public final class LocalAssistant {
                 end = .init(hour: min(23, total / 60), minute: total >= 24 * 60 ? 59 : total % 60)
                 if command.durationMinutes == nil { note = t.assumedHour }
             }
+            var from = command.repeatFrom ?? command.date ?? today
+            if command.repeatFrom == nil, from == today, instant(today, time) <= now() { from = today.adding(days: 1) }
             let series = ScheduleImport.recurring(title: title, kind: kind == .task ? .event : kind, weekdays: command.weekdays, start: time, end: end,
-                                                  from: command.repeatFrom ?? command.date ?? today, until: command.repeatUntil, zone: zone,
+                                                  from: from, until: command.repeatUntil, zone: zone,
                                                   categoryID: category?.id, source: .assistant)
             activity = series
         }
@@ -149,6 +173,7 @@ public final class LocalAssistant {
             activity.start = start
         case .allDayEvent:
             activity.day = day
+            if command.allDates.count == 2, command.allDates[0] == day, command.allDates[1] > day { activity.endDay = command.allDates[1] }
         case .task:
             if let time = command.time {
                 activity.start = instant(day, time)
@@ -252,6 +277,12 @@ public final class LocalAssistant {
     }
 
     private func list(_ command: LocalCommand, t: Phrases) -> AssistantReply {
+        if !command.target.isEmpty {
+            // "Quando ho il dentista?"
+            guard let found = find(command.target, on: nil, at: nil, timedOnly: false) else { return reply(t.notFound(command.target)) }
+            let when = found.start.map { describeInstant($0, t: t) } ?? found.activity.day.map { describeDay($0, time: nil, t: t) } ?? ""
+            return reply("\(found.activity.title): \(when)")
+        }
         let day = command.date ?? LocalDate(now(), in: zone)
         let start = day.startOfDay(in: zone)
         let end = day.adding(days: command.listDays).startOfDay(in: zone)
@@ -295,8 +326,12 @@ public final class LocalAssistant {
             let a = occurrence.activity
             let haystack = RuleBasedParser.fold(a.title + " " + (categories.first { $0.id == a.categoryID }?.name ?? ""))
             let keywordCategory = words.compactMap { RuleBasedParser.categoryKeywords[$0] }
-            return words.allSatisfy { haystack.contains($0) }
-                || (!keywordCategory.isEmpty && keywordCategory.contains(categories.first { $0.id == a.categoryID }?.name ?? "-"))
+            // Plurals still match: "lezioni" finds "Lezione", "cene" finds "Cena".
+            func has(_ w: String) -> Bool { haystack.contains(w) || (w.count >= 5 && haystack.contains(String(w.dropLast()))) }
+            // "palestra" finds an item in the Gym category, but "cena di Lollo e Fede" must not find "Cena con Marco".
+            let otherWordsMatch = words.allSatisfy { RuleBasedParser.categoryKeywords[$0] != nil || has($0) }
+            return words.allSatisfy { has($0) }
+                || (otherWordsMatch && !keywordCategory.isEmpty && keywordCategory.contains(categories.first { $0.id == a.categoryID }?.name ?? "-"))
         }
         let current = now().addingTimeInterval(-3600)
         func onDay(_ o: Occurrence) -> Bool {
@@ -441,6 +476,7 @@ struct Phrases {
         target.isEmpty ? pick("Non trovo quell'elemento.", "I can't find that item.", "No encuentro ese elemento.")
             : pick("Non trovo \"\(target)\" nei prossimi giorni. Non ho cambiato niente.", "I can't find \"\(target)\" in the coming days. Nothing was changed.", "No encuentro \"\(target)\". No cambié nada.")
     }
+    var restWaits: String { pick("Il resto del messaggio lo faccio dopo che mi hai risposto: rimandamelo.", "I'll do the rest of your message after you answer: send it again.", "Haré el resto cuando respondas: envíamelo otra vez.") }
     func overlap(_ names: String) -> String { pick("Si sovrappone a: \(names). Non ho salvato niente. Vuoi salvarlo comunque? Rispondi \"sì\" o \"no\".", "That overlaps: \(names). Nothing is saved yet. Save anyway? Answer \"yes\" or \"no\".", "Se solapa con: \(names). ¿Guardar igualmente? Responde \"sí\" o \"no\".") }
     func noChange(_ reason: String) -> String { pick("Non serviva cambiare niente (\(reason)).", "Nothing needed changing (\(reason)).", "No hacía falta cambiar nada (\(reason)).") }
     func invalid(_ issue: String) -> String { pick("Non ho salvato: dati non validi (\(issue)).", "Not saved: the details aren't valid (\(issue)).", "No guardado: datos no válidos (\(issue)).") }

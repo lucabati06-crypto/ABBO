@@ -437,11 +437,18 @@ final class AppModel {
                     : "I don't see a picture attached to this message. Add it with the + button next to the text field (or drag it onto the chat), then send again: I'll read the timetable and show you a preview."))
                 return
             }
-            let rules = RuleBasedParser.parse(text, now: Date(), timeZone: preferences.timeZone, categories: categories,
-                                              fallbackLanguage: preferences.interfaceLanguage)
-            let smart = await appleInterpreter.interpret(text, rules: rules, now: Date(), timeZone: preferences.timeZone,
-                                                         categories: categories.map(\.name))
-            reply = localAssistant.handle(smart ?? rules, messageID: userMessage.id)
+            // "Domani alle 10 dentista e alle 16 parrucchiere": several requests are handled one after the other.
+            let parts = RuleBasedParser.parseAll(text, now: Date(), timeZone: preferences.timeZone, categories: categories,
+                                                 fallbackLanguage: preferences.interfaceLanguage)
+            if parts.count > 1 {
+                reply = localAssistant.handleAll(parts, messageID: userMessage.id)
+            } else {
+                let rules = parts.first ?? RuleBasedParser.parse(text, now: Date(), timeZone: preferences.timeZone, categories: categories,
+                                                                 fallbackLanguage: preferences.interfaceLanguage)
+                let smart = await appleInterpreter.interpret(text, rules: rules, now: Date(), timeZone: preferences.timeZone,
+                                                             categories: categories.map(\.name))
+                reply = localAssistant.handle(smart ?? rules, messageID: userMessage.id)
+            }
         } else {
             reply = await assistant.send(text.isEmpty ? "Please look at the attached file." : text,
                                          documents: attachments.filter { $0.icsEvents == nil }.flatMap(\.blocks),
