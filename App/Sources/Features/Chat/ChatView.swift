@@ -80,8 +80,7 @@ private struct NotConfiguredNotice: View {
         HStack(alignment: .top, spacing: ABBOSpacing.s) {
             Image(systemName: "info.circle")
             Text("The AI assistant is not configured, so ABBO can't answer messages yet. To turn it on, add a Claude API key in Settings › Memory & AI. The calendar, tasks, alerts, search, statistics and file import from calendar files all work without it.")
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
             SettingsLink { Text("Settings") }
         }
         .font(ABBOFont.callout)
@@ -148,10 +147,10 @@ private struct MessageRow: View {
                     VStack(alignment: .leading, spacing: ABBOSpacing.xs) {
                         Text(LocalizedStringKey(message.text))
                             .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         meta
                     }
-                    Spacer(minLength: compact ? 10 : 80)
+                    .padding(.trailing, compact ? 10 : 80)
                 }
             }
             ForEach(message.attachmentIDs, id: \.self) { id in

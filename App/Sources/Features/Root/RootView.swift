@@ -119,7 +119,7 @@ struct BannerView: View {
     var body: some View {
         HStack(alignment: .top, spacing: ABBOSpacing.s) {
             Image(systemName: "exclamationmark.circle")
-            Text(text).fixedSize(horizontal: false, vertical: true)
+            Text(text).frame(maxWidth: .infinity, alignment: .leading)
             Button(action: dismiss) { Image(systemName: "xmark") }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Dismiss")
