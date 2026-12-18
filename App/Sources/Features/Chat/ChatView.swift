@@ -99,6 +99,9 @@ private struct NotConfiguredNotice: View {
     }
 
     private var text: String {
+        if model.localModelReady {
+            return "Free mode: ABBO understands your messages with an AI model that runs on this Mac (\(model.localModel.model)), offline and at no cost. Replies take a few seconds."
+        }
         if model.appleInterpreter.isAvailable {
             return "Free mode: ABBO understands your messages with Apple Intelligence, on this Mac, at no cost. Write what to add, move, delete or mark done."
         }

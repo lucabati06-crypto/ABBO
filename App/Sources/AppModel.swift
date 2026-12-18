@@ -39,6 +39,11 @@ final class AppModel {
     let speech = SpeechService()
     let canvas = CanvasService()
     let appleInterpreter = AppleIntelligenceInterpreter()
+    /// Free AI model on this Mac through Ollama. Used first when it is installed and running.
+    let localModel = LocalModelInterpreter()
+    /// Copies ABBO's items into Apple Calendar and Reminders, which sync for free through iCloud.
+    let appleMirror = AppleCalendarMirror()
+    private(set) var localModelReady = false
     let localAssistant: LocalAssistant
 
     private(set) var preferences: UserPreferences
@@ -147,6 +152,7 @@ final class AppModel {
     var chatModeDescription: String {
         _ = revision
         if isAIConfigured { return "Claude assistant (API key)" }
+        if localModelReady { return "Free: AI model on this Mac (\(localModel.model))" }
         if appleInterpreter.isAvailable { return "Free: Apple Intelligence on this Mac" }
         return "Free: simple commands (\(appleInterpreter.statusText.lowercased()))"
     }
@@ -166,6 +172,13 @@ final class AppModel {
         revision += 1
         preferences = store.preferences()
         Task { await rescheduleNotifications() }
+        syncAppleCalendar()
+    }
+
+    /// Copies the current items into Apple Calendar and Reminders, when that is turned on.
+    func syncAppleCalendar() {
+        appleMirror.sync(activities: store.activities(includeDeleted: false), categories: store.categories(includeDeleted: false),
+                         preferences: store.preferences())
     }
 
     /// After a restore or a full reset: re-read everything.
@@ -178,7 +191,8 @@ final class AppModel {
     }
 
     func rescheduleNotifications() async {
-        await notifications.reschedule(alerts: engine.plannedAlerts(), preferences: preferences)
+        // With the Apple Calendar copy on, Apple rings the alerts on Mac and iPhone; ABBO doesn't add a second one.
+        await notifications.reschedule(alerts: appleMirror.handlesAlerts ? [] : engine.plannedAlerts(), preferences: preferences)
     }
 
     /// Runs a manual operation. On overlap, asks before saving anyway; never moves other items.
@@ -440,7 +454,16 @@ final class AppModel {
             // "Domani alle 10 dentista e alle 16 parrucchiere": several requests are handled one after the other.
             let parts = RuleBasedParser.parseAll(text, now: Date(), timeZone: preferences.timeZone, categories: categories,
                                                  fallbackLanguage: preferences.interfaceLanguage)
-            if parts.count > 1 {
+            if !localModelReady { localModelReady = await localModel.isAvailable() }
+            let modelParts = localModelReady && LocalModelInterpreter.needsModel(parts)
+                ? await localModel.interpret(text, now: Date(), timeZone: preferences.timeZone, categories: categories,
+                                             existingTitles: upcomingTitles(), fallbackLanguage: preferences.interfaceLanguage)
+                : nil
+            if let modelParts {
+                let combined = LocalModelInterpreter.combine(rules: parts, model: modelParts, existingTitles: upcomingTitles())
+                reply = combined.count > 1 ? localAssistant.handleAll(combined, messageID: userMessage.id)
+                    : localAssistant.handle(combined[0], messageID: userMessage.id)
+            } else if parts.count > 1 {
                 reply = localAssistant.handleAll(parts, messageID: userMessage.id)
             } else {
                 let rules = parts.first ?? RuleBasedParser.parse(text, now: Date(), timeZone: preferences.timeZone, categories: categories,
@@ -460,6 +483,23 @@ final class AppModel {
         if voiceConversation || preferences.speakReplies {
             speech.speak(reply.text, rate: preferences.speechRate, voiceIdentifier: preferences.voiceIdentifier)
         }
+    }
+
+    /// Titles of what is coming up, so the local model names existing items the way they are saved.
+    private func upcomingTitles() -> [String] {
+        let soon = Date().addingTimeInterval(-86_400)
+        var seen = Set<String>()
+        return store.activities(includeDeleted: false)
+            .filter { ($0.start ?? $0.dueDate ?? Date()) >= soon || $0.isRecurring }
+            .map(\.title)
+            .filter { seen.insert($0.lowercased()).inserted }
+    }
+
+    /// Checks for the local model when the app opens and loads it, so the first message is quick.
+    func prepareLocalModel() async {
+        syncAppleCalendar()
+        localModelReady = await localModel.isAvailable()
+        if localModelReady { await localModel.warmUp(categories: store.categories(includeDeleted: false)) }
     }
 
     /// Summary of a timetable read from a picture, in the user's language. Nothing is saved until the preview is confirmed.

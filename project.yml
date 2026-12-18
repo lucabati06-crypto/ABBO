@@ -37,6 +37,8 @@ targets:
         LSApplicationCategoryType: public.app-category.productivity
         NSMicrophoneUsageDescription: ABBO uses the microphone only while you dictate or talk to it.
         NSSpeechRecognitionUsageDescription: ABBO turns what you say into text so you can talk to your calendar.
+        NSCalendarsFullAccessUsageDescription: ABBO copies your events into a calendar called ABBO, so they sync to your iPhone through iCloud.
+        NSRemindersFullAccessUsageDescription: ABBO copies reminders, alarms and tasks into a Reminders list called ABBO, so they ring on your iPhone too.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.lucabati.abbo

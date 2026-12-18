@@ -274,6 +274,7 @@ private struct ConnectionsSettings: View {
 
     var body: some View {
         Form {
+            AppleCalendarSection()
             Section {
                 LabeledContent("Status", value: model.canvas.isConfigured ? "Connected" : "Not connected")
                 if let last = model.canvas.lastSuccess {
@@ -453,5 +454,42 @@ struct ProfileView: View {
             Text(value).foregroundStyle(ABBOColor.secondaryText)
         }
         .font(ABBOFont.callout)
+    }
+}
+
+/// Copy to Apple Calendar and Reminders: free sync through the user's iCloud, Apple's widgets and alerts.
+private struct AppleCalendarSection: View {
+    @Environment(AppModel.self) private var model
+    @State private var working = false
+
+    var body: some View {
+        let mirror = model.appleMirror
+        Section {
+            Toggle("Copy to Apple Calendar and Reminders", isOn: Binding(
+                get: { mirror.isEnabled && mirror.hasAccess },
+                set: { on in
+                    working = true
+                    Task {
+                        if on {
+                            if await mirror.enable() { model.changed() }
+                        } else {
+                            mirror.disable()
+                            model.changed()
+                        }
+                        working = false
+                    }
+                }))
+                .disabled(working)
+            if let account = mirror.accountName {
+                LabeledContent("Saved in", value: account)
+            }
+            if !mirror.status.isEmpty {
+                Text(mirror.status).font(ABBOFont.caption).foregroundStyle(ABBOColor.secondaryText)
+            }
+        } header: {
+            Text("Apple Calendar and Reminders")
+        } footer: {
+            Text("Events go to a calendar called ABBO, reminders, alarms and tasks to a Reminders list called ABBO. With iCloud on, they reach your iPhone for free, show in Apple's widgets and ring with Apple's alerts (ABBO then doesn't send its own).")
+        }
     }
 }

@@ -24,6 +24,11 @@ struct ABBOApp: App {
                 .environment(model)
                 .preferredColorScheme(model.colorScheme)
                 .frame(minWidth: 900, minHeight: 600)
+                .task { await model.prepareLocalModel() }
+                // After a long pause the model leaves memory: load it again as soon as ABBO is in front.
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    Task { await model.prepareLocalModel() }
+                }
         }
         .modelContainer(container)
         .commands { ABBOCommands(model: model) }

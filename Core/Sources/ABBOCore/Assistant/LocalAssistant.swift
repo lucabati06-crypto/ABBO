@@ -143,6 +143,9 @@ public final class LocalAssistant {
                 if command.durationMinutes == nil { note = t.assumedHour }
             }
             var from = command.repeatFrom ?? command.date ?? today
+            if command.rhythm == .monthly, let n = command.monthDay, command.repeatFrom == nil {
+                for _ in 0..<62 where from.day != n { from = from.adding(days: 1) }
+            }
             if command.repeatFrom == nil, from == today, instant(today, time) <= now() { from = today.adding(days: 1) }
             let frequency: RecurrenceRule.Frequency = command.rhythm == .monthly ? .monthly : command.rhythm == .daily ? .daily : .weekly
             let series = ScheduleImport.recurring(title: title, kind: kind == .task ? .event : kind, weekdays: command.weekdays, start: time, end: end,
