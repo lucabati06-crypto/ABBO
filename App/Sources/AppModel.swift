@@ -497,6 +497,7 @@ final class AppModel {
 
     /// Checks for the local model when the app opens and loads it, so the first message is quick.
     func prepareLocalModel() async {
+        _ = await appleMirror.askAgainIfNeeded()
         syncAppleCalendar()
         localModelReady = await localModel.isAvailable()
         if localModelReady { await localModel.warmUp(categories: store.categories(includeDeleted: false)) }

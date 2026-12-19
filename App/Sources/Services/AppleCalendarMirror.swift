@@ -37,10 +37,20 @@ final class AppleCalendarMirror {
     func requestAccess() async -> Bool {
         let events = (try? await eventStore.requestFullAccessToEvents()) ?? false
         let reminders = (try? await eventStore.requestFullAccessToReminders()) ?? false
+        // A store made before access was given sees no accounts until it is reset.
+        eventStore.reset()
         if !(events && reminders) {
             status = "ABBO needs access to Calendar and Reminders: System Settings › Privacy & Security › Calendars and Reminders."
         }
         return events && reminders
+    }
+
+    /// When the copy is on but macOS forgot the permission (it does after each new build of the app), asks again.
+    func askAgainIfNeeded() async -> Bool {
+        guard isEnabled, EKEventStore.authorizationStatus(for: .event) == .notDetermined || EKEventStore.authorizationStatus(for: .reminder) == .notDetermined else { return false }
+        let ok = await requestAccess()
+        log("asked for access again: \(ok)")
+        return ok
     }
 
     func enable() async -> Bool {
@@ -64,6 +74,7 @@ final class AppleCalendarMirror {
 
     /// Brings Apple's ABBO calendar and list in line with ABBO. Cheap when nothing changed.
     func sync(activities: [Activity], categories: [ActivityCategory], preferences: UserPreferences) {
+        log("sync enabled=\(isEnabled) events=\(EKEventStore.authorizationStatus(for: .event).rawValue) reminders=\(EKEventStore.authorizationStatus(for: .reminder).rawValue) items=\(activities.count)")
         guard isEnabled, hasAccess else { return }
         if isSyncing { pending = true; return }
         isSyncing = true
@@ -74,6 +85,7 @@ final class AppleCalendarMirror {
         eventStore.refreshSourcesIfNecessary()
         guard let calendar = ownCalendar(for: .event, create: true), let list = ownCalendar(for: .reminder, create: true) else {
             status = "Couldn't create the ABBO calendar in Apple Calendar."
+            log(status)
             return
         }
         var map = loadMap()
@@ -92,6 +104,7 @@ final class AppleCalendarMirror {
                 continue
             }
             if let entry = map[id] { remove(entry) }
+            log("writing \(activity.title)")
             let identifier = asEvent ? writeEvent(activity, rules: rules, in: calendar) : writeReminder(activity, rules: rules, in: list)
             if let identifier {
                 map[id] = Entry(identifier: identifier, fingerprint: fingerprint, isEvent: asEvent)
@@ -107,6 +120,7 @@ final class AppleCalendarMirror {
         }
         saveMap(map)
         lastSync = Date()
+        log("done: \(map.count) in map, \(written) written, \(failed) failed")
         status = failed == 0 ? "Up to date: \(map.count) items in Apple Calendar and Reminders." : "\(failed) items couldn't be copied."
         _ = written
     }
@@ -144,6 +158,7 @@ final class AppleCalendarMirror {
         do {
             try eventStore.save(event, span: .futureEvents, commit: true)
         } catch {
+            log("event failed: \(error)")
             return nil
         }
         applyExceptions(activity, to: event)
@@ -152,7 +167,15 @@ final class AppleCalendarMirror {
 
     /// Removes cancelled occurrences and moves rescheduled ones, as in ABBO.
     private func applyExceptions(_ activity: Activity, to event: EKEvent) {
-        guard activity.isRecurring, !activity.exceptions.isEmpty, let calendar = event.calendar else { return }
+        guard let rule = activity.recurrence, let calendar = event.calendar else { return }
+        // Pauses (holidays, breaks): no occurrences inside them.
+        for pause in rule.pauses {
+            let window = eventStore.predicateForEvents(withStart: pause.interval.start, end: pause.interval.end, calendars: [calendar])
+            for occurrence in eventStore.events(matching: window) where occurrence.calendarItemIdentifier == event.calendarItemIdentifier
+                && occurrence.startDate >= pause.interval.start && occurrence.startDate < pause.interval.end {
+                try? eventStore.remove(occurrence, span: .thisEvent, commit: true)
+            }
+        }
         for exception in activity.exceptions {
             let window = eventStore.predicateForEvents(withStart: exception.originalStart.addingTimeInterval(-60),
                                                        end: exception.originalStart.addingTimeInterval(60), calendars: [calendar])
@@ -199,6 +222,7 @@ final class AppleCalendarMirror {
             try eventStore.save(reminder, commit: true)
             return reminder.calendarItemIdentifier
         } catch {
+            log("reminder failed: \(error)")
             return nil
         }
     }
@@ -253,11 +277,15 @@ final class AppleCalendarMirror {
         copy.updatedAt = Date(timeIntervalSince1970: 0)
         copy.version = 0
         copy.createdAt = Date(timeIntervalSince1970: 0)
+        // A set has no fixed order, so the days are added sorted instead; otherwise items would be rewritten every time.
+        let weekdays = copy.recurrence?.weekdays.sorted() ?? []
+        copy.recurrence?.weekdays = []
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         var data = (try? encoder.encode(copy)) ?? Data()
         data.append((try? encoder.encode(rules)) ?? Data())
         data.append(Data(TimeZone.current.identifier.utf8))
+        data.append(Data("\(weekdays)".utf8))
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -268,26 +296,47 @@ final class AppleCalendarMirror {
             return existing
         }
         guard create else { return nil }
-        let calendar = EKCalendar(for: type, eventStore: eventStore)
-        calendar.title = Self.calendarName
-        // iCloud first, so it reaches the iPhone; otherwise wherever the default calendar lives.
-        let fallback = type == .event ? eventStore.defaultCalendarForNewEvents?.source : eventStore.defaultCalendarForNewReminders()?.source
+        // The account Apple already uses for new items first (it can hold this kind), then iCloud, then the Mac.
+        let preferred = type == .event ? eventStore.defaultCalendarForNewEvents?.source : eventStore.defaultCalendarForNewReminders()?.source
         let sources = eventStore.sources
-        calendar.source = sources.first { $0.sourceType == .calDAV && $0.title.lowercased().contains("icloud") } ?? fallback
-            ?? sources.first { $0.sourceType == .local }
-        calendar.cgColor = CGColor(red: 0.36, green: 0.42, blue: 0.95, alpha: 1)
-        do {
-            try eventStore.saveCalendar(calendar, commit: true)
-            return calendar
-        } catch {
-            return nil
+        var candidates: [EKSource] = []
+        for source in [preferred].compactMap({ $0 }) + sources.filter({ $0.sourceType == .calDAV && $0.title.lowercased().contains("icloud") })
+            + sources.filter({ $0.sourceType == .local }) where !candidates.contains(where: { $0.sourceIdentifier == source.sourceIdentifier }) {
+            candidates.append(source)
         }
+        for source in candidates {
+            let calendar = EKCalendar(for: type, eventStore: eventStore)
+            calendar.title = Self.calendarName
+            calendar.source = source
+            calendar.cgColor = CGColor(red: 0.36, green: 0.42, blue: 0.95, alpha: 1)
+            do {
+                try eventStore.saveCalendar(calendar, commit: true)
+                log("created \(type == .event ? "calendar" : "list") in \(source.title)")
+                return calendar
+            } catch {
+                log("can't create \(type == .event ? "calendar" : "list") in \(source.title): \(error.localizedDescription)")
+            }
+        }
+        return nil
     }
 
     /// Where the ABBO calendar lives, for the settings screen.
     var accountName: String? {
         guard hasAccess else { return nil }
         return ownCalendar(for: .event, create: false)?.source?.title
+    }
+
+    /// A short diary of the last copies, in Application Support, for troubleshooting.
+    private func log(_ line: String) {
+        let url = mapURL.deletingLastPathComponent().appendingPathComponent("ABBO-apple-mirror.log")
+        let text = ISO8601DateFormatter().string(from: Date()) + " " + line + "\n"
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile()
+            handle.write(Data(text.utf8))
+            try? handle.close()
+        } else {
+            try? Data(text.utf8).write(to: url)
+        }
     }
 
     // MARK: Map between ABBO and Apple items
