@@ -59,6 +59,11 @@ final class AppModel {
     var chatPanelOpen = false
     var searchQuery = ""
     var highlightedMessageID: UUID?
+    /// History › Chats: the day shown.
+    var historyChatDay: Date?
+    var historyShowsChats = true
+    /// Changes when a new day starts, so the chat starts empty again.
+    private(set) var dayStamp = Date()
 
     // Sheets and prompts
     var editor: EditorRequest?
@@ -70,6 +75,43 @@ final class AppModel {
 
     // Chat
     private(set) var messages: [Message] = []
+
+    /// The chat starts empty every day; earlier days are in History › Chats.
+    var todaysMessages: [Message] {
+        let calendar = self.calendar
+        let now = dayStamp
+        return messages.filter { calendar.isDate($0.createdAt, inSameDayAs: now) }
+    }
+
+    /// Earlier days with chat messages, newest first.
+    var pastChatDays: [(day: Date, messages: [Message])] {
+        let calendar = self.calendar
+        let today = calendar.startOfDay(for: dayStamp)
+        var days: [Date: [Message]] = [:]
+        for message in messages {
+            let day = calendar.startOfDay(for: message.createdAt)
+            if day < today { days[day, default: []].append(message) }
+        }
+        return days.keys.sorted(by: >).map { ($0, days[$0] ?? []) }
+    }
+
+    /// Call when the date may have changed (midnight, or the Mac waking up).
+    func refreshDay() {
+        let now = Date()
+        if !calendar.isDate(now, inSameDayAs: dayStamp) { dayStamp = now }
+    }
+
+    /// Shows a message where it lives: today's chat, or its day in History.
+    func reveal(message: Message) {
+        highlightedMessageID = message.id
+        if calendar.isDate(message.createdAt, inSameDayAs: dayStamp) {
+            selection = .chat
+        } else {
+            historyChatDay = calendar.startOfDay(for: message.createdAt)
+            historyShowsChats = true
+            selection = .history
+        }
+    }
     private(set) var isSending = false
     var draft = ""
     var pendingAttachments: [AttachmentService.Prepared] = []
@@ -401,7 +443,8 @@ final class AppModel {
 
         let userMessage = Message(role: .user, text: text.isEmpty ? "(attachment)" : text, inputMode: inputMode,
                                   attachmentIDs: attachments.map(\.attachment.id))
-        let earlier = messages
+        refreshDay()
+        let earlier = todaysMessages
         saveMessage(userMessage)
 
         // ICS files are read directly into an import preview, no AI needed.

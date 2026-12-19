@@ -7,11 +7,20 @@ struct HistoryView: View {
     @State private var actor: ChangeActor?
 
     var body: some View {
+        @Bindable var model = model
         let batches = grouped
         VStack(spacing: 0) {
             HStack {
                 Text("History").font(ABBOFont.title)
+                Picker("", selection: $model.historyShowsChats) {
+                    Text("Chats").tag(true)
+                    Text("Changes").tag(false)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 200)
                 Spacer()
+                if !model.historyShowsChats {
                 Picker("Made by", selection: $actor) {
                     Text("Everyone").tag(ChangeActor?.none)
                     Text("You").tag(Optional(ChangeActor.user))
@@ -19,9 +28,12 @@ struct HistoryView: View {
                     Text("Canvas").tag(Optional(ChangeActor.canvas))
                 }
                 .frame(width: 200)
+                }
             }
             .padding(ABBOSpacing.l)
-            if batches.isEmpty {
+            if model.historyShowsChats {
+                ChatHistory()
+            } else if batches.isEmpty {
                 ContentUnavailableView("No changes yet", systemImage: "clock.arrow.circlepath", description: Text("Everything you or ABBO change appears here and can be undone."))
             } else {
                 List {
@@ -117,6 +129,53 @@ enum HistoryText {
         case .canvas: return "Canvas"
         case .sync: return "Sync"
         case .system: return "ABBO"
+        }
+    }
+}
+
+/// Past chats, one day at a time: the chat itself starts empty every morning.
+private struct ChatHistory: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        let days = model.pastChatDays
+        if days.isEmpty {
+            ContentUnavailableView("No earlier chats", systemImage: "bubble.left.and.bubble.right",
+                                   description: Text("Each day the chat starts empty. The conversations of the days before appear here."))
+        } else {
+            let selected = model.historyChatDay.flatMap { day in days.first { $0.day == day } } ?? days[0]
+            HStack(spacing: 0) {
+                List(days, id: \.day, selection: Binding(get: { selected.day }, set: { model.historyChatDay = $0 })) { entry in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(model.format.day(entry.day, style: "EEEE d MMMM yyyy").capitalized).font(ABBOFont.callout)
+                        Text(entry.messages.first(where: { $0.role == .user })?.text ?? "")
+                            .lineLimit(1)
+                            .font(ABBOFont.caption).foregroundStyle(ABBOColor.secondaryText)
+                    }
+                    .tag(entry.day)
+                    .padding(.vertical, 2)
+                }
+                .frame(width: 260)
+                Divider()
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: ABBOSpacing.m) {
+                            Text(model.format.day(selected.day, style: "EEEE d MMMM yyyy"))
+                                .font(ABBOFont.caption).foregroundStyle(ABBOColor.secondaryText)
+                                .frame(maxWidth: .infinity)
+                            ForEach(selected.messages) { message in
+                                MessageRow(message: message, compact: false).id(message.id)
+                            }
+                        }
+                        .padding(ABBOSpacing.l)
+                        .frame(maxWidth: 760)
+                        .frame(maxWidth: .infinity)
+                    }
+                    .onAppear { if let id = model.highlightedMessageID { proxy.scrollTo(id, anchor: .center) } }
+                    .onChange(of: selected.day) { _, _ in proxy.scrollTo(selected.messages.first?.id, anchor: .top) }
+                }
+            }
         }
     }
 }

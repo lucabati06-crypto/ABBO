@@ -15,7 +15,7 @@ struct ChatView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: ABBOSpacing.m) {
-                        if model.messages.isEmpty {
+                        if model.todaysMessages.isEmpty {
                             EmptyChat(compact: compact)
                         }
                         ForEach(groupedByDay, id: \.0) { day, messages in
@@ -41,8 +41,8 @@ struct ChatView: View {
                     .frame(maxWidth: 760)
                     .frame(maxWidth: .infinity)
                 }
-                .onChange(of: model.messages.count) { _, _ in
-                    withAnimation { proxy.scrollTo(model.messages.last?.id, anchor: .bottom) }
+                .onChange(of: model.todaysMessages.count) { _, _ in
+                    withAnimation { proxy.scrollTo(model.todaysMessages.last?.id, anchor: .bottom) }
                 }
                 .onChange(of: model.isSending) { _, sending in
                     if sending { withAnimation { proxy.scrollTo("sending", anchor: .bottom) } }
@@ -51,19 +51,28 @@ struct ChatView: View {
                     if let target = model.highlightedMessageID {
                         proxy.scrollTo(target, anchor: .center)
                     } else {
-                        proxy.scrollTo(model.messages.last?.id, anchor: .bottom)
+                        proxy.scrollTo(model.todaysMessages.last?.id, anchor: .bottom)
                     }
                 }
             }
             Composer(compact: compact)
         }
         .background(ABBOColor.background)
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            Task { @MainActor in model.refreshDay() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.refreshDay()
+        }
+        .onReceive(Timer.publish(every: 60, on: .main, in: .common).autoconnect()) { _ in
+            model.refreshDay()
+        }
     }
 
     private var groupedByDay: [(String, [Message])] {
         var groups: [(String, [Message])] = []
         let format = model.format
-        for message in model.messages {
+        for message in model.todaysMessages {
             let label = format.day(message.createdAt, style: "EEEE d MMMM yyyy")
             if groups.last?.0 == label {
                 groups[groups.count - 1].1.append(message)
@@ -147,7 +156,7 @@ private struct EmptyChat: View {
     }
 }
 
-private struct MessageRow: View {
+struct MessageRow: View {
     @Environment(AppModel.self) private var model
     let message: Message
     let compact: Bool

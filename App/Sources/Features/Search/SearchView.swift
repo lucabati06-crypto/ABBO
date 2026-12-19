@@ -114,7 +114,7 @@ private struct ResultRow: View {
     private func open() {
         switch result {
         case .activity(let a): model.reveal(activityID: a.id); model.edit(activityID: a.id)
-        case .message(let m): model.highlightedMessageID = m.id; model.selection = .chat
+        case .message(let m): model.reveal(message: m)
         case .file(let f): NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: f.storedPath)])
         case .change: model.selection = .history
         }
